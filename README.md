@@ -65,13 +65,13 @@ LChat supports HTTP, HTTPS and reverse proxy paths. It does not support password
 
 ### Approvals
 
-Open **Agent → Ask for approval** after choosing a workspace. The policy applies to the current workspace and model. Each new workspace starts with **Every action**.
+Open **Agent → Ask for approval** after choosing a workspace. The policy applies to the current workspace and model. Each new workspace starts with **Every action**. Opening or switching agent tabs never needs approval. These actions only select a tab and return its number; they cannot run commands or read output.
 
 | Policy | When LChat asks for approval |
 | --- | --- |
-| Every action | Before each tool call. This is the default. |
-| File writes and deletions | Before creating, editing or deleting a file, stopping a process or running an unrecognized Bash command. Listing folders or agent tabs, reading files or agent output, and simple commands such as `ls`, `cat` and `pwd` run automatically. Compound commands and redirections require approval. |
-| Bash commands only | Before every Bash command and agent tab operation. Enabled file tools run automatically. |
+| Every action | Before each tool call except opening or switching tabs. This is the default. |
+| File writes and deletions | Before creating, editing or deleting a file, sending `Ctrl+C` or running an unrecognized Bash command. Listing folders or agent tabs, reading files or agent output, and simple commands such as `ls`, `cat` and `pwd` run automatically. Compound commands and redirections require approval. |
+| Bash commands only | Before running Bash, listing tabs, reading output or sending `Ctrl+C`. Enabled file tools run automatically. |
 | Never | Enabled tools run immediately and send their results to the model. |
 
 Changing the policy does not enable any tools. **Bash commands can perform file operations even when the corresponding file tools are disabled.**
@@ -108,15 +108,16 @@ Click inside a tab, type a command and press `Enter`. Use `↑` and `↓` to bro
 
 ### Agent tabs
 
-Try “Watch the logs for changes. In another tab, count the lines in each log.” Review the [command and host path](docs/command.png) and click **Run** if prompted. The [terminal opens automatically](docs/agent-terminal.png) and streams output and errors. Denied commands never run or open the panel.
+Try “Watch the logs for changes. In another tab, count the lines in each log. Then return to the watcher and press Ctrl+C.” Review the [command and host path](docs/command.png) and click **Run** if prompted. The [terminal opens automatically](docs/agent-terminal.png) and streams output and errors. Denied commands never run.
 
-- `run_command` uses an idle agent tab or creates one if all are busy. `new_tab: true` requests a separate tab. `tab_id` reuses a specific idle tab. Each result identifies the tab and whether the process is still running.
-- `background: true` lets a server or watcher continue without a time limit while the model works elsewhere. A regular command that takes longer than five seconds also returns control to the model, with the original 120-second timeout still in effect.
-- `terminal_tab` can list tabs, return to a tab to read its latest agent output and exit status, wait up to 30 seconds for completion, or stop that process. The model can revisit open tabs in later requests only in the same chat, server, model and workspace. Closing the tab removes that access.
+- `run_command` starts any command in the selected agent tab and opens the first tab automatically. After one second the model gets the output so far and `running: true` if the command is still running. Servers and watchers use the same command syntax as short tasks.
+- `terminal_tab` with `action: "new"` opens and selects an empty tab. The next command runs there. `select` returns to an existing tab by `tab_id`. A busy tab rejects new commands until its process exits.
+- `list` shows agent tabs. `read` retrieves the latest agent command's output and status, optionally waiting up to 30 seconds. Access is scoped to the same chat, server, model and workspace. Closing the tab removes that access.
+- `send_keys` with `tab_id` and `keys: "Ctrl+C"` sends `SIGINT` to the agent command's process group. The process can clean up or ignore the interrupt. The result reports whether it is still running. This shortcut cannot target manual commands.
 
 Hiding the panel keeps processes running. Use **Stop** in the tab to end one process. Closing a busy tab asks for confirmation. Stopping generation cancels processes started by that request. Quitting LChat stops all its running commands.
 
-Each command starts a fresh, noninteractive Bash shell without user startup files. Use `cd src && ls` to change folders within a command. Interactive input and full-screen programs are unsupported. Each run is limited to 8 KiB of command text and 64 KiB of combined output. Manual commands and regular agent commands have a 120-second timeout. Stopping a process leaves completed changes in place.
+Each command starts a fresh, noninteractive Bash shell without user startup files. Use `cd src && ls` to change folders within a command. Interactive input and full-screen programs are unsupported. Each run is limited to 8 KiB of command text and 64 KiB of combined output. Manual commands have a 120-second timeout. Agent commands have no fixed time limit. Stopping a process leaves completed changes in place.
 
 ## Privacy and storage
 

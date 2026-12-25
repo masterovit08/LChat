@@ -121,7 +121,7 @@ class TestAgent(unittest.TestCase):
         result = shell.run(self.workspace, ".venv/bin/pip --version", threading.Event())
         self.assertEqual(result, {"output": str(self.root) + "\n", "exit_code": 0})
 
-    def test_background_tabs_across_turns(self):
+    def test_commands_and_tab_navigation_across_turns(self):
         workspace = agent.Workspace(self.root, enabled={"run_command"}, confirmation="never")
         events = []
         session = agent.Session(workspace, events.append)
@@ -133,15 +133,22 @@ class TestAgent(unittest.TestCase):
             agent.run(stream, "", self.body, workspace, events.append, session)
             return json.loads(stream.requests[-1]["messages"][-1]["content"])
 
-        first = turn("run_command", command="echo ready; sleep 30", background=True)
+        first = turn("run_command", command="trap 'echo interrupted; exit 42' INT; echo ready; sleep 30")
         self.assertTrue(first["running"])
         ident = first["tab_id"]
+        self.assertIn("error", turn("run_command", command="touch wrong"))
+        empty = turn("terminal_tab", action="new")
         second = turn("run_command", command="echo second")
+        self.assertEqual(empty, {"tab_id": second["tab_id"]})
         self.assertNotEqual(second["tab_id"], ident)
         self.assertEqual(second["output"], "second\n")
-        third = turn("run_command", command="echo third", new_tab=True)
-        self.assertNotEqual(third["tab_id"], second["tab_id"])
-        self.assertEqual(len(turn("terminal_tab", action="list")["tabs"]), 3)
+        third = turn("terminal_tab", action="new")
+        listing = turn("terminal_tab", action="list")
+        self.assertEqual(listing["selected"], third["tab_id"])
+        self.assertEqual(len(listing["tabs"]), 3)
+        selected = turn("terminal_tab", action="select", tab_id=second["tab_id"])
+        self.assertEqual(selected, empty)
+        self.assertEqual(turn("run_command", command="echo reused")["tab_id"], second["tab_id"])
         self.assertIn("error", turn("run_command", command="touch wrong", tab_id=ident))
         self.assertFalse((self.root / "wrong").exists())
         snapshot = turn("terminal_tab", action="read", tab_id=ident)
@@ -150,20 +157,27 @@ class TestAgent(unittest.TestCase):
         self.assertTrue(any(isinstance(e, agent.CommandEvent) and e.select and e.tab.id == ident for e in events))
         other = agent.Session(workspace, events.append)
         self.assertIn("error", other.control({"action": "read", "tab_id": ident}, threading.Event()))
-        stopped = turn("terminal_tab", action="stop", tab_id=ident)
+        stopped = turn("terminal_tab", action="send_keys", tab_id=ident, keys="Ctrl+C")
         self.assertFalse(stopped["running"])
-        self.assertIn("stopped", stopped)
+        self.assertEqual(stopped["output"], "ready\ninterrupted\n")
+        self.assertEqual(stopped["exit_code"], 42)
+        self.assertNotIn("stopped", stopped)
+        self.assertIn("error", turn("terminal_tab", action="send_keys", tab_id=ident, keys="Ctrl+C"))
         self.assertEqual(turn("run_command", command="echo reused", tab_id=ident)["output"], "reused\n")
         session.close(session.tabs[ident])
         self.assertIn("error", turn("terminal_tab", action="read", tab_id=ident))
 
     def test_terminal_permissions_and_validation(self):
-        for args in [{"action": "read"}, {"action": "stop", "tab_id": True},
+        for args in [{"action": "read"}, {"action": "stop", "tab_id": 1},
+                     {"action": "select", "tab_id": True}, {"action": "send_keys", "tab_id": 1},
+                     {"action": "send_keys", "keys": "Ctrl+C"}, {"action": "select"},
+                     {"action": "send_keys", "tab_id": 1, "keys": "echo malicious"},
+                     {"action": "new", "command": "ls"}, {"action": "new", "tab_id": 1},
                      {"action": "list", "tab_id": 1}, {"action": "start"},
                      {"action": "read", "tab_id": 1, "wait_seconds": 31}]:
             with self.assertRaises(ollama.OllamaError):
                 agent.validate({"function": {"name": "terminal_tab", "arguments": args}}, agent.ALL_TOOLS)
-        for args in [{"new_tab": True, "tab_id": 1}, {"background": "false"}, {"tab_id": 0}]:
+        for args in [{"new_tab": True}, {"background": True}, {"tab_id": 0}]:
             with self.assertRaises(ollama.OllamaError):
                 agent.validate({"function": {"name": "run_command", "arguments": {"command": "ls", **args}}},
                                agent.ALL_TOOLS)
@@ -171,21 +185,59 @@ class TestAgent(unittest.TestCase):
         with self.assertRaises(ollama.OllamaError):
             agent.validate(func, agent.DEFAULT_TOOLS)
         for mode in ("always", "commands", "files"):
-            self.assertTrue(agent.needs_confirmation(mode, "terminal_tab", {"action": "stop"}))
+            self.assertTrue(agent.needs_confirmation(mode, "terminal_tab", {"action": "send_keys"}))
+            self.assertFalse(agent.needs_confirmation(mode, "terminal_tab", {"action": "new"}))
+            self.assertFalse(agent.needs_confirmation(mode, "terminal_tab", {"action": "select"}))
         workspace = agent.Workspace(self.root, enabled={"run_command"})
         session = agent.Session(workspace, lambda event: self.fail("Denied commands cannot open a tab"))
-        start = {"function": {"name": "run_command", "arguments": {"command": "ls", "background": True}}}
+        start = {"function": {"name": "run_command", "arguments": {"command": "ls"}}}
         stream = FakeStream([{"tool_calls": [func, start]}], [{"content": "Done"}])
         agent.run(stream, "", self.body, workspace,
                   lambda e: e.decide(False) if isinstance(e, agent.Approval) else None, session)
         self.assertFalse(session.tabs)
 
+    def test_new_tab_requires_no_approval_and_grants_no_command_permission(self):
+        workspace = agent.Workspace(self.root, enabled={"run_command"})
+        events = []
+        session = agent.Session(workspace, events.append)
+        new = {"function": {"name": "terminal_tab", "arguments": {"action": "new"}}}
+        run = {"function": {"name": "run_command", "arguments": {"command": "touch denied"}}}
+        stream = FakeStream([{"tool_calls": [new, run]}], [{"content": "Done"}])
+
+        def emit(event):
+            events.append(event)
+            if isinstance(event, agent.Approval):
+                event.decide(False)
+
+        agent.run(stream, "", self.body, workspace, emit, session)
+        self.assertEqual([e.name for e in events if isinstance(e, agent.Approval)], ["run_command"])
+        self.assertEqual(len(session.tabs), 1)
+        self.assertFalse((self.root / "denied").exists())
+        self.assertTrue(session.tabs[session.selected].done.is_set())
+        self.assertTrue(any(isinstance(e, agent.CommandEvent) and e.select for e in events))
+
+    def test_ctrl_c_does_not_force_kill_or_interrupt_manual_input(self):
+        session = agent.Session(self.workspace, lambda _: None)
+        self.addCleanup(session.cancel)
+        cancelled = threading.Event()
+        result = session.run({"command": "trap '' INT; echo ready; sleep 30"}, cancelled)
+        tab = session.tabs[result["tab_id"]]
+        keys = {"action": "send_keys", "keys": "Ctrl+C", "tab_id": tab.id}
+        self.assertTrue(session.control(keys, cancelled)["running"])
+        self.assertFalse(tab.cancel.is_set())
+        session.cancel(cancelled)
+        self.assertTrue(tab.done.wait(2))
+        tab.manual = True
+        self.assertIn("error", session.control(keys, cancelled))
+        self.assertIn("error", session.run({"command": "echo wrong"}, cancelled))
+
     def test_stop_one_turn_and_close_session(self):
         session = agent.Session(self.workspace, lambda _: None)
         self.addCleanup(session.cancel)
         old, new = threading.Event(), threading.Event()
-        args = {"command": "sleep 30", "background": True}
+        args = {"command": "sleep 30"}
         one = session.tabs[session.run(args, old)["tab_id"]]
+        session.control({"action": "new"}, new)
         two = session.tabs[session.run(args, new)["tab_id"]]
         session.cancel(new)
         self.assertTrue(two.done.wait(2))

@@ -246,7 +246,9 @@ EN = {
     "Показать вкладки агента": "List agent tabs",
     "Прочитать вывод вкладки": "Read tab output",
     "Остановить процесс во вкладке": "Stop the process in this tab",
-    "Запустить в фоне без ограничения времени?": "Run in the background without a time limit?",
+    "Переключиться на вкладку": "Switch to tab",
+    "Отправить Ctrl+C": "Send Ctrl+C",
+    "Отправлено": "Sent",
     "Команда получит права вашего пользователя за пределами рабочей папки.":
         "The command runs with your user permissions, including access outside the workspace.",
     "список вкладок": "the tab list",

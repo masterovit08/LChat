@@ -54,9 +54,11 @@ CONFIRMATIONS = {
 
 
 def needs_confirmation(mode, name, args):
+    if name == "terminal_tab" and args["action"] in ("new", "select"):
+        return False
     if mode == "files":
         if name == "terminal_tab":
-            return args["action"] == "stop"
+            return args["action"] == "send_keys"
         if name == "run_command":
             return not shell.is_read_only(args["command"])
         return name not in ("read_file", "list_directory")
@@ -85,15 +87,14 @@ COMMAND_SCHEMA = {
     "type": "function",
     "function": {
         "name": "run_command",
-        "description": ("Run Bash in the workspace. Returns tab_id and running, plus output and exit_code "
-                        "when finished. Uses a free tab or creates one if busy."),
+        "description": ("Run Bash in the selected agent tab, creating the first tab if needed. "
+                        "Returns tab_id, running, output and, when finished, exit_code. "
+                        "A running command keeps its tab until it exits."),
         "parameters": {
             "type": "object",
             "properties": {
                 "command": {"type": "string", "description": "Exact Bash command to run."},
-                "background": {"type": "boolean", "description": "Return immediately, no time limit. Use for servers."},
-                "new_tab": {"type": "boolean", "description": "Always create a separate tab."},
-                "tab_id": {"type": "integer", "minimum": 1, "description": "Reuse this idle agent tab."},
+                "tab_id": {"type": "integer", "minimum": 1, "description": "Optionally target an idle tab."},
             },
             "required": ["command"],
             "additionalProperties": False,
@@ -105,13 +106,15 @@ TAB_SCHEMA = {
     "type": "function",
     "function": {
         "name": "terminal_tab",
-        "description": ("List agent tabs, or return to an existing tab by tab_id to read the latest "
-                        "command's output and status or stop it. Never re-runs commands."),
+        "description": ("Open and select an empty agent tab (new), list tabs, select an existing tab, "
+                        "read its latest agent output, or send a keyboard shortcut to its running command."),
         "parameters": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["list", "read", "stop"]},
-                "tab_id": {"type": "integer", "minimum": 1, "description": "Required for read and stop."},
+                "action": {"type": "string", "enum": ["new", "list", "select", "read", "send_keys"]},
+                "tab_id": {"type": "integer", "minimum": 1, "description": "Required for select, read and send_keys."},
+                "keys": {"type": "string", "enum": ["Ctrl+C"],
+                         "description": "Required for send_keys. Ctrl+C interrupts the running command."},
                 "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 30,
                                  "description": "For read: wait up to this long for completion."},
             },
@@ -199,18 +202,17 @@ def validate(call, enabled=DEFAULT_TOOLS):
             raise OllamaError("Некорректные параметры инструмента.")
     if name == "terminal_tab":
         action = args.get("action")
-        allowed = {"list": {"action"}, "read": {"action", "tab_id", "wait_seconds"},
-                   "stop": {"action", "tab_id"}}
+        required = {"list": {"action"}, "new": {"action"}, "select": {"action", "tab_id"},
+                    "read": {"action", "tab_id"}, "send_keys": {"action", "tab_id", "keys"}}
         wait = args.get("wait_seconds", 0)
-        if (not isinstance(action, str) or action not in allowed or set(args) - allowed[action]
-                or (action != "list" and "tab_id" not in args)
+        fields = set(args) - ({"wait_seconds"} if action == "read" else set())
+        if (not isinstance(action, str) or fields != required.get(action)
+                or (action == "send_keys" and args["keys"] != "Ctrl+C")
                 or type(wait) is not int or not 0 <= wait <= 30):
             raise OllamaError("Некорректные параметры инструмента.")
         return name, args
     if name == "run_command":
-        if ("command" not in args or set(args) - {"command", "tab_id", "background", "new_tab"}
-                or any(type(args.get(k, False)) is not bool for k in ("background", "new_tab"))
-                or ("tab_id" in args and args.get("new_tab"))):
+        if "command" not in args or set(args) - {"command", "tab_id"}:
             raise OllamaError("Некорректные параметры инструмента.")
         try:
             shell.validate(args["command"])
@@ -393,12 +395,13 @@ def run(stream, server, body, workspace, emit, session=None):
         tools.extend([COMMAND_SCHEMA, TAB_SCHEMA])
         instructions += (
             " Use run_command only for commands requested by the user. Bash runs on the host. "
-            "Stay in the selected folder. Use background=true for servers and persistent processes, "
-            "without shell '&'. Use new_tab=true for concurrent work. Foreground calls return after "
-            "5 seconds and time out at 120 seconds. If running=true the command has NOT finished. "
-            "Use terminal_tab(action='read', tab_id=..., wait_seconds=5) for output and completion, "
-            "never restart a running command. Use action='list' to find open tabs, 'stop' to terminate "
-            "a process, and run_command with tab_id to reuse an idle tab.")
+            "Stay in the selected folder. Run all commands normally, without '&' or nohup. "
+            "If running=true, the command continues in that tab. Do not restart it. "
+            "To work concurrently use terminal_tab(action='new') then run_command in the new tab. "
+            "Use terminal_tab(action='list') to find tabs, action='select' with tab_id to switch, "
+            "or action='read' with tab_id and optional wait_seconds to check output and completion. "
+            "To interrupt a running command use terminal_tab(action='send_keys', tab_id=..., keys='Ctrl+C'). "
+            "Check running before assuming the process exited.")
     if messages and messages[0]["role"] == "system":
         messages[0] = {"role": "system", "content": messages[0]["content"] + "\n\n" + instructions}
     else:
@@ -436,7 +439,8 @@ def run(stream, server, body, workspace, emit, session=None):
                 result = {"error": "User denied this operation. Do not retry."}
                 status = "Отклонено"
             elif request.name in SHELL_TOOLS:
-                emit(CommandStarted())
+                if request.name == "run_command" or request.args["action"] in ("read", "send_keys"):
+                    emit(CommandStarted())
                 if request.name == "run_command":
                     result = session.run(request.args, stream.cancelled,
                                          system_path=confirmation == "files" and not ask)
@@ -446,6 +450,8 @@ def run(stream, server, body, workspace, emit, session=None):
                     return
                 if "error" in result:
                     status = "Ошибка"
+                elif request.args.get("action") == "send_keys":
+                    status = "Отправлено"
                 elif result.get("running"):
                     status = "Запущено"
                 else:

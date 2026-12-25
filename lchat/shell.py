@@ -96,21 +96,22 @@ def transcript(result):
     return text
 
 
-def run(workspace, command, cancelled, progress=None, timeout=TIMEOUT, *, system_path=False):
+def run(workspace, command, cancelled, progress=None, timeout=TIMEOUT, *, system_path=False,
+        interrupt=None):
     validate(command)
     if cancelled.is_set():
         return None
     with workspace.directory(()) as fd:
         process = _launch(workspace, fd, command, system_path)
 
-    def kill_group():
+    def signal_group(signum=signal.SIGKILL):
         if process.returncode is None:
             try:
-                os.killpg(process.pid, signal.SIGKILL)
+                os.killpg(process.pid, signum)
             except ProcessLookupError:
                 pass
 
-    atexit.register(kill_group)
+    atexit.register(signal_group)
     output = bytearray()
     deadline = time.monotonic() + timeout if timeout is not None else None
     next_update = reported = 0
@@ -122,6 +123,11 @@ def run(workspace, command, cancelled, progress=None, timeout=TIMEOUT, *, system
                 if cancelled.is_set():
                     reason = "Остановлено"
                     break
+                if interrupt is not None and interrupt.is_set():
+                    # Ctrl+C targets the foreground process group. Keep draining
+                    # stdout while it handles SIGINT, even if it stays alive.
+                    interrupt.clear()
+                    signal_group(signal.SIGINT)
                 if deadline is not None and time.monotonic() >= deadline:
                     reason = "Превышено время выполнения"
                     break
@@ -146,9 +152,9 @@ def run(workspace, command, cancelled, progress=None, timeout=TIMEOUT, *, system
                     reason = "Превышен лимит вывода (64 КиБ)"
                     break
     finally:
-        kill_group()
+        signal_group()
         process.wait()
-        atexit.unregister(kill_group)
+        atexit.unregister(signal_group)
     result = {"exit_code": process.returncode, "output": _display(output)}
     if reason:
         result["stopped"] = reason

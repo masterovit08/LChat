@@ -249,8 +249,9 @@ def edit_preview(edits):
                   overlay_scrolling=False, propagate_natural_height=True)
 
 
-TAB_ACTIONS = {"list": "Показать вкладки агента", "read": "Прочитать вывод вкладки",
-               "stop": "Остановить процесс во вкладке"}
+TAB_ACTIONS = {"new": "Новая вкладка", "select": "Переключиться на вкладку",
+               "list": "Показать вкладки агента", "read": "Прочитать вывод вкладки",
+               "send_keys": "Отправить Ctrl+C", "stop": "Остановить процесс во вкладке"}
 
 
 def approval_card(job, decide):
@@ -267,9 +268,9 @@ def approval_card(job, decide):
                          "read_file": "document-open", "list_directory": "folder"}[request.name]))
     if control:
         title = tr(TAB_ACTIONS[args["action"]]) + "?"
-        changes = args["action"] == "stop"
+        changes = args["action"] == "send_keys"
     elif command:
-        title = tr("Запустить в фоне без ограничения времени?") if args.get("background") else tr("Выполнить команду Bash?")
+        title = tr("Выполнить команду Bash?")
     elif request.name == "edit_file":
         title = tr("Применить правки ({})?").format(len(args["edits"]))
     else:
@@ -281,8 +282,6 @@ def approval_card(job, decide):
         location = str(job.workspace.host_root) + " · " + tr(shell.ENVIRONMENT)
         if "tab_id" in args:
             location += f" · #{args['tab_id']}"
-        elif args.get("new_tab"):
-            location += " · " + tr("Новая вкладка")
     box.append(label(location, "monospace", selectable=True,
                      wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR))
     if command:

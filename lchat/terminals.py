@@ -27,20 +27,21 @@ class Tab:
         self.done = threading.Event()
         self.done.set()
         self.cancel = threading.Event()
+        self.interrupt = threading.Event()
         self.owner = None
         self.result = {}
 
     def snapshot(self):
         return {"tab_id": self.id, "running": not self.done.is_set(), **self.result}
 
-    def execute(self, command, background, system_path):
+    def execute(self, command, system_path):
         def progress(text):
             self.result = {"output": text}
             self.session.emit(CommandEvent(self, output=text))
 
         try:
             result = shell.run(self.session.workspace, command, self.cancel, progress,
-                               timeout=None if background else shell.TIMEOUT, system_path=system_path)
+                               timeout=None, system_path=system_path, interrupt=self.interrupt)
             self.result = result or {"output": "", "stopped": "Остановлено"}
             text = shell.transcript(result)
         except Exception as exc:
@@ -68,40 +69,41 @@ class Session:
         self.workspace = workspace
         self.emit = emit
         self.tabs = {}
+        self.selected = None
         self.lock = threading.Lock()
         self.closed = False
+
+    def _new_tab(self):
+        tab = Tab(self)
+        self.tabs[tab.id] = tab
+        return tab
 
     def run(self, args, cancelled, system_path=False):
         with self.lock:
             if self.closed or cancelled.is_set():
                 return {"error": "Cancelled"}
-            if "tab_id" in args:
-                tab = self.tabs.get(args["tab_id"])
-                if not tab:
-                    return {"error": "Unknown terminal tab"}
-                if tab.manual or not tab.done.is_set():
-                    return {"error": "Tab busy. Use new_tab=true."}
-            else:
-                tab = None if args.get("new_tab") else next(
-                    (t for t in reversed(self.tabs.values()) if not t.manual and t.done.is_set()), None)
-                if not tab:
-                    tab = Tab(self)
-                    self.tabs[tab.id] = tab
+            tab_id = args.get("tab_id", self.selected)
+            tab = self._new_tab() if tab_id is None else self.tabs.get(tab_id)
+            if not tab:
+                return {"error": "Unknown terminal tab"}
+            if tab.manual or not tab.done.is_set():
+                return {"tab_id": tab.id, "error": "Tab busy. Use terminal_tab(action='new') first."}
+            self.selected = tab.id
             tab.done.clear()
             tab.owner = cancelled
             tab.cancel = threading.Event()
+            tab.interrupt = threading.Event()
             tab.result = {"output": ""}
-            background = args.get("background", False)
             self.emit(CommandEvent(tab, command=args["command"]))
             try:
-                threading.Thread(target=tab.execute, args=(args["command"], background, system_path),
+                threading.Thread(target=tab.execute, args=(args["command"], system_path),
                                  daemon=True).start()
             except RuntimeError as exc:
                 tab.result = {"error": str(exc)}
                 self.emit(CommandEvent(tab, output=str(exc), done=True))
                 tab.done.set()
-        # Yield slow foreground calls too, so another tab can be used in the same turn.
-        result = tab.wait(.2 if background else 5, cancelled)
+        # Bound the time spent waiting for a reply, not the command lifetime.
+        result = tab.wait(1, cancelled)
         if cancelled.is_set():
             tab.cancel.set()
         return result
@@ -112,20 +114,31 @@ class Session:
             if self.closed or cancelled.is_set():
                 return {"error": "Cancelled"}
             if action == "list":
-                return {"tabs": [{"tab_id": t.id, "running": not t.done.is_set(),
+                return {"selected": self.selected,
+                        "tabs": [{"tab_id": t.id, "running": not t.done.is_set(),
                                   "available": t.done.is_set() and not t.manual}
                                  for t in self.tabs.values()]}
-            tab = self.tabs.get(args["tab_id"])
+            tab = self._new_tab() if action == "new" else self.tabs.get(args["tab_id"])
             if not tab:
                 return {"error": "Unknown terminal tab"}
+            if action == "send_keys":
+                if args.get("keys") != "Ctrl+C":
+                    return {"error": "Unsupported terminal shortcut"}
+                if tab.manual or tab.done.is_set():
+                    return {"tab_id": tab.id, "error": "No agent command running in this tab"}
+                tab.interrupt.set()
+            self.selected = tab.id
             self.emit(CommandEvent(tab, select=True))
-            if action == "stop":
-                tab.cancel.set()
-        return tab.wait(2 if action == "stop" else args.get("wait_seconds", 0), cancelled)
+            if action in ("new", "select"):
+                # Navigation must never disclose output without a separate read.
+                return {"tab_id": tab.id}
+        return tab.wait(1 if action == "send_keys" else args.get("wait_seconds", 0), cancelled)
 
     def close(self, tab):
         with self.lock:
             self.tabs.pop(tab.id, None)
+            if self.selected == tab.id:
+                self.selected = None
             tab.cancel.set()
 
     def cancel(self, owner=None):

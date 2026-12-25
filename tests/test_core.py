@@ -282,10 +282,10 @@ class TestTransport(unittest.TestCase):
         self.assertIn("local only", terminal.output.get_text())
         self.assertEqual(terminal.entry.get_text(), "draft")
         self.assertFalse(terminal.running)
-        # A background command keeps streaming after the chat job has finished.
+        # A running command keeps streaming while the agent switches tabs.
         session = job.session
         cancelled = threading.Event()
-        running = session.run({"command": "echo partial; sleep 30", "background": True}, cancelled)
+        running = session.run({"command": "echo partial; sleep 30"}, cancelled)
         self.assertEqual(running["tab_id"], tab_id)
         wait_until(lambda: "partial" in agent_terminal.output.get_text())
         self.assertTrue(agent_terminal.page.get_loading())
@@ -295,13 +295,18 @@ class TestTransport(unittest.TestCase):
         wait_until(lambda: terminal.cancel is None)
         self.assertIn("$ printf concurrent\nconcurrent", terminal.output.get_text())
         self.assertNotIn("partial", terminal.output.get_text())
+        opened = session.control({"action": "new"}, cancelled)
+        wait_until(lambda: window.terminal.tab and window.terminal.tab.id == opened["tab_id"])
+        self.assertEqual(window.terminal.output.get_text(), "")
         other = session.run({"command": "echo another"}, cancelled)
+        self.assertEqual(other["tab_id"], opened["tab_id"])
         wait_until(lambda: window.terminal.tab and window.terminal.tab.id == other["tab_id"])
         extra = window.terminal
         self.assertNotIn("partial", extra.output.get_text())
+        session.control({"action": "select", "tab_id": tab_id}, cancelled)
+        wait_until(lambda: window.terminal is agent_terminal)
         snapshot = session.control({"action": "read", "tab_id": tab_id}, cancelled)
         self.assertEqual(snapshot["output"], "partial\n")
-        wait_until(lambda: window.terminal is agent_terminal)
         agent_terminal.action.emit("clicked")
         wait_until(lambda: not agent_terminal.running)
         self.assertIn("Остановлено", agent_terminal.output.get_text())

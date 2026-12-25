@@ -63,6 +63,14 @@ LChat supports HTTP, HTTPS and reverse proxy paths. It does not support password
 3. Try a request such as “Read `notes.txt` and save a short summary in `summary.md`.”
 4. Review the [proposed action](docs/agent.png) and click **Allow** or **Deny**. The model receives the result and may request another action. Press `Esc` to stop the request. Completed changes remain on disk.
 
+### Following an agent session
+
+The [session](docs/agent-session.png) shows short updates, collapsible reasoning, tool actions and questions in the order they happen. Tool names and results use the same text size as chat messages. The model decides when to share a plan, report a finding or ask a question. Models that send tool calls without accompanying text can use `report_progress` for a short update.
+
+When the agent calls `ask_user`, it pauses. Choose a suggested answer, type your own in the question card and press `Enter`, or click **Skip**. The agent resumes in the same session. Answering a question never grants permission to run a command or change a file. Questions still wait for you when approvals are set to **Never**.
+
+New sessions keep their order when you reopen the chat. Questions and replies are included in conversation history and Markdown exports. Older chats retain their grouped action logs.
+
 If the model sends invalid arguments to an enabled tool, LChat skips that call and tells the model how to correct it. The chat log shows the tool name and reason, such as `run_command — Error: tab_id must be a positive integer without quotes.` The error entry omits argument values. A corrected call goes through the usual checks and approvals. LChat stops after three consecutive responses containing only invalid calls. Valid actions have no fixed count limit.
 
 ### All storage
@@ -79,7 +87,7 @@ Open **Agent → Ask for approval** after choosing a workspace. The policy appli
 
 | Policy | When LChat asks for approval |
 | --- | --- |
-| Every action | Before each tool call except creating an empty tab. This is the default. |
+| Every action | Before each file or terminal operation except creating an empty tab. This is the default. |
 | File writes and deletions | Before creating, editing or deleting a file, sending `Ctrl+C` or running an unrecognized Bash command. Listing folders or agent tabs, reading files or agent output, and simple commands such as `ls`, `cat` and `pwd` run automatically. Compound commands and redirections require approval. |
 | Bash commands only | Before running Bash, listing tabs, reading output or sending `Ctrl+C`. Enabled file tools run automatically. |
 | Never | Enabled tools run immediately and send their results to the model. |

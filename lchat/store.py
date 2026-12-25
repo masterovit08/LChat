@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .i18n import DEFAULT_LANGUAGE, LANGUAGES, tr
 from .ollama import DEFAULT_SERVER
+from .timeline import turns
 
 
 class Store:
@@ -70,8 +71,9 @@ class Store:
 def export_markdown(chat):
     lines = ["# " + chat["title"]]
     for msg in chat["messages"]:
-        lines.append("## " + (msg.get("model") or tr("Вы")))
-        lines.append(msg["content"])
+        for role, content in turns(msg):
+            lines.append("## " + (tr("Вы") if role == "user" else msg["model"]))
+            lines.append(content)
         for file in msg.get("files", []):
             lines.append(tr("Вложение: ") + file["name"])
     return "\n\n".join(lines) + "\n"

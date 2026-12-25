@@ -2,7 +2,7 @@ import base64
 from pathlib import Path
 
 from .i18n import tr
-from . import agent, dialogs, ollama, shell
+from . import agent, dialogs, ollama, shell, timeline
 from .markdown import Markdown
 from .ui import (ART, CENTER, END, START, Gdk, GLib, Gtk, Pango, button, clear, column,
                  copy_button, icon, label, row, scroll, truncated)
@@ -258,19 +258,69 @@ TAB_ACTIONS = {"new": "Новая вкладка", "select": "Переключи
                "list": "Показать вкладки агента", "read": "Прочитать вывод вкладки",
                "send_keys": "Отправить Ctrl+C", "stop": "Остановить процесс во вкладке"}
 
+TOOL_ICONS = {"create_file": "document-new", "replace_text": "document-edit",
+              "edit_file": "document-edit", "delete_file": "edit-delete", "run_command": "terminal",
+              "terminal_tab": "terminal", "read_file": "document-open", "list_directory": "folder",
+              "ask_user": "dialog-question"}
+
+
+def clarification_card(job, decide, destination):
+    request = job.pending
+    box = column(10, css_classes=["tool-card"])
+    heading = row(8)
+    heading.append(icon("dialog-question"))
+    heading.append(label(tr("Вопрос агента"), "heading"))
+    box.append(heading)
+    box.append(label(request.args["question"], "question-text", wrap=True, selectable=True,
+                     wrap_mode=Pango.WrapMode.WORD_CHAR))
+    for option in request.args["options"]:
+        choice = Gtk.Button(child=label(option, "question-text", wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR))
+        choice.connect("clicked", lambda _, value=option: decide(job, request, value))
+        box.append(choice)
+    line = row(8)
+    entry = Gtk.Entry(placeholder_text=tr("Свой ответ…"), text=request.draft, hexpand=True,
+                      max_length=4096, width_chars=8)
+    line.append(entry)
+    send = Gtk.Button(label=tr("Ответить"), css_classes=["suggested-action"])
+    line.append(send)
+    box.append(line)
+    footer = row(8)
+    footer.append(label(tr("Ответ получит {}").format(destination), "caption", "dim-label",
+                        wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, hexpand=True))
+    skip = Gtk.Button(label=tr("Пропустить"), css_classes=["flat"])
+    skip.connect("clicked", lambda _: decide(job, request, None))
+    footer.append(skip)
+    box.append(footer)
+
+    def changed(entry):
+        request.draft = entry.get_text()
+        send.set_sensitive(bool(request.draft.strip()))
+
+    def submit(_):
+        if request.draft.strip():
+            decide(job, request, request.draft.strip())
+
+    changed(entry)
+    entry.connect("changed", changed)
+    entry.connect("activate", submit)
+    send.connect("clicked", submit)
+    return box
+
 
 def approval_card(job, decide):
     request = job.pending
+    destination = job.body["model"] + " · " + job.chat["server"]
+    if job.cloud:
+        destination += tr(" · Облако")
+    if request.name == "ask_user":
+        return clarification_card(job, decide, destination)
     args = request.args
     command = request.name == "run_command"
     control = request.name == "terminal_tab"
     changes = request.name in ("create_file", "replace_text", "edit_file", "delete_file")
     box = column(10, css_classes=["tool-card"])
     heading = row(8)
-    heading.append(icon({"create_file": "document-new", "replace_text": "document-edit",
-                          "edit_file": "document-edit", "delete_file": "edit-delete", "run_command": "terminal",
-                          "terminal_tab": "terminal",
-                         "read_file": "document-open", "list_directory": "folder"}[request.name]))
+    heading.append(icon(TOOL_ICONS[request.name]))
     if control:
         title = tr(TAB_ACTIONS[args["action"]]) + "?"
         changes = args["action"] == "send_keys"
@@ -308,9 +358,6 @@ def approval_card(job, decide):
             height = min(160, 42 + args[key].count("\n") * 22)
             box.append(scroll(preview, min_content_height=height, max_content_height=180,
                               overlay_scrolling=False, propagate_natural_height=True))
-    destination = job.body["model"] + " · " + job.chat["server"]
-    if job.cloud:
-        destination += tr(" · Облако")
     data = {"read_file": tr("содержимое файла"), "list_directory": tr("список имён"),
             "run_command": tr("результат команды"),
             "terminal_tab": tr("список вкладок") if args.get("action") == "list" else tr("вывод команды агента")
@@ -337,6 +384,31 @@ def action_status(status):
     return tr(status)
 
 
+def tool_title(entry):
+    if "reason" in entry:
+        return entry["name"]
+    if entry["name"] in agent.SHELL_TOOLS:
+        title = tr(TAB_ACTIONS[entry["action"]]) if "action" in entry else tr("Команда Bash")
+        if entry.get("tab_id"):
+            title += f" · #{entry['tab_id']}"
+        return title
+    return f"{tr(agent.TOOLS[entry['name']][0])} · {entry['path']}"
+
+
+def tool_row(entry):
+    line = row(9)
+    status = action_status(entry["status"])
+    if "reason" in entry:
+        status = tr("Ошибка: ") + tr(entry["reason"]).format(*entry["details"])
+    failed = entry["status"].startswith("Ошибка")
+    image = icon("dialog-warning" if failed else TOOL_ICONS[entry["name"]])
+    image.add_css_class("error" if failed else "accent")
+    line.append(image)
+    line.append(label(f"{tool_title(entry)} — {status}", "tool-text", wrap=True,
+                      wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True))
+    return line
+
+
 class Answer(Gtk.Box):
     def __init__(self, message, active, retry):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -344,31 +416,24 @@ class Answer(Gtk.Box):
         head.append(icon("logo", 30))
         head.append(truncated(message["model"], "heading"))
         self.append(head)
-        if message.get("actions"):
-            actions = column(6, css_classes=["tool-log"])
-            for entry in message["actions"]:
-                status = action_status(entry["status"])
-                if "reason" in entry:
-                    title = entry["name"]
-                    status = tr("Ошибка: ") + tr(entry["reason"]).format(*entry["details"])
-                elif entry["name"] in agent.SHELL_TOOLS:
-                    title = tr(TAB_ACTIONS[entry["action"]]) if "action" in entry else tr("Команда Bash")
-                    if entry.get("tab_id"):
-                        title += f" · #{entry['tab_id']}"
-                else:
-                    title = f"{tr(agent.TOOLS[entry['name']][0])} · {entry['path']}"
-                actions.append(label(f"{title} — {status}", "caption",
-                                     wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True))
-            self.append(actions)
-        self.thinking = label("", "dim-label", wrap=True, selectable=True, margin_top=8,
-                              wrap_mode=Pango.WrapMode.WORD_CHAR)
-        self.disclosure = Gtk.Expander(label=tr("Рассуждения"), child=self.thinking, visible=False)
-        self.append(self.disclosure)
-        self.body = Markdown()
-        self.append(self.body)
+        self.active = active
+        self.flow = column(12)
+        self.append(self.flow)
+        self.rendered = 0
+        self.last_kind = None
+        if "steps" not in message:
+            # Ordinary replies and chats saved before event ordering was recorded.
+            if message.get("actions"):
+                actions = column(6, css_classes=["tool-log"])
+                for entry in message["actions"]:
+                    actions.append(tool_row(entry))
+                self.flow.append(actions)
+            self.add_thinking()
+            self.body = Markdown()
+            self.flow.append(self.body)
         self.wait = row(8)
         self.wait.append(Gtk.Spinner(spinning=active))
-        self.state = label(tr("Готовлю ответ…"), "dim-label")
+        self.state = label(tr("Готовлю ответ…"), "dim-label", wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
         self.wait.append(self.state)
         self.wait.set_visible(active)
         self.append(self.wait)
@@ -390,10 +455,64 @@ class Answer(Gtk.Box):
         actions.append(label(info, "caption", "dim-label", margin_start=6))
         self.append(actions)
 
+    def add_thinking(self):
+        self.thinking = label("", "dim-label", wrap=True, selectable=True, margin_top=8,
+                              wrap_mode=Pango.WrapMode.WORD_CHAR)
+        self.disclosure = Gtk.Expander(label=tr("Рассуждения"), child=self.thinking)
+        self.flow.append(self.disclosure)
+
+    def show_tool(self, entry):
+        self.wait.set_visible(True)
+        self.state.set_text(tool_title(entry) + "…")
+        self.state.add_css_class("tool-text")
+
+    def update_steps(self, message):
+        # Only the last text span can grow. Keep earlier widgets and open expanders mounted.
+        steps = message["steps"]
+        start = self.rendered - 1 if self.last_kind in ("thinking", "content") else self.rendered
+        for i in range(start, len(steps)):
+            step = steps[i]
+            kind = step["kind"]
+            if kind == "content":
+                if i == self.rendered:
+                    self.body = Markdown()
+                    self.flow.append(self.body)
+                self.body.update(timeline.text_for(message, step))
+            elif kind == "thinking":
+                if i == self.rendered:
+                    self.add_thinking()
+                self.thinking.set_text(timeline.text_for(message, step).strip())
+            elif kind == "action":
+                if self.last_kind != "action":
+                    self.actions = column(6, css_classes=["tool-log"])
+                    self.flow.append(self.actions)
+                self.actions.append(tool_row(message["actions"][step["index"]]))
+            elif kind == "question":
+                if self.active and "answer" not in step:
+                    break  # The interactive card shows the question until it is answered.
+                line = row(9)
+                line.append(icon("dialog-question"))
+                line.append(label(step["question"], "question-text", wrap=True, selectable=True,
+                                  wrap_mode=Pango.WrapMode.WORD_CHAR))
+                self.flow.append(line)
+                if step.get("answer"):
+                    self.flow.append(question({"content": step["answer"]}, None))
+                elif "answer" in step:
+                    self.flow.append(label(tr("Вопрос пропущен"), "dim-label", halign=END))
+            self.rendered = i + 1
+            self.last_kind = kind
+        self.flow.set_visible(bool(self.rendered))
+        self.wait.set_visible(self.active and (self.last_kind != "content" or steps[-1].get("progress", False)))
+        self.state.remove_css_class("tool-text")
+        self.state.set_text(tr("Размышляю…") if self.last_kind == "thinking" else tr("Готовлю ответ…"))
+
     def update(self, message):
+        if "steps" in message:
+            self.update_steps(message)
+            return
         thinking = message.get("thinking")
+        self.disclosure.set_visible(bool(thinking))
         if thinking:
-            self.disclosure.set_visible(True)
             self.thinking.set_text(thinking.strip())
             self.state.set_text(tr("Размышляю…"))
         text = message["content"]

@@ -46,6 +46,7 @@ EN = {
     "Выберите доступную модель": "Choose an available model",
     "Сначала выберите доступную модель": "Choose an available model first",
     "Требуется подтверждение: ": "Approval needed: ",
+    "Агент ждёт ответа: ": "Agent waiting for your reply: ",
     "Название чата": "Chat title",
     "Сохранить": "Save",
     "Удалить чат?": "Delete chat?",
@@ -158,6 +159,12 @@ EN = {
 
     # Agent and approvals
     "Агент": "Agent",
+    "Вопрос агента": "Agent question",
+    "Свой ответ…": "Your answer…",
+    "Ответить": "Reply",
+    "Пропустить": "Skip",
+    "Вопрос пропущен": "Question skipped",
+    "Ответ получит {}": "Your answer goes to {}",
     "Агент · ": "Agent · ",
     "Рабочая папка: {}\n": "Workspace: {}\n",
     "Подтверждения: {}\n": "Ask for approval: {}\n",
@@ -243,6 +250,15 @@ EN = {
     "Для запуска Bash нужна только команда.": "Bash expects only a command.",
     "Некорректные параметры инструмента.": "Invalid tool arguments.",
     "Поле arguments должно быть объектом JSON.": "The arguments field must be a JSON object.",
+    "Укажите непустой вопрос в question длиной до 1000 символов.":
+        "Provide a nonempty question string up to 1000 characters.",
+    "Параметр options: до 5 разных непустых строк по 160 символов.":
+        "options must be an array of up to 5 distinct nonempty strings, at most 160 characters each.",
+    "Вызовите ask_user отдельно и дождитесь ответа.": "Call ask_user alone and wait for the answer.",
+    "Укажите непустое сообщение в message длиной до 800 символов.":
+        "Provide a nonempty message string up to 800 characters.",
+    "Сообщение уже показано. Выполните действие или завершите ответ.":
+        "An update was already shown. Perform an action or finish the reply.",
     "Параметр command должен быть строкой с командой Bash.": "command must be a string containing a Bash command.",
     "Укажите path: от 1 до 1024 печатных символов.": "Provide a path of 1 to 1024 printable characters.",
     "Параметр path должен указывать на файл.": "path must point to a file.",

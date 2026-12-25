@@ -46,6 +46,7 @@ FILE_TOOLS = frozenset(TOOLS)
 DEFAULT_TOOLS = FILE_TOOLS - {"delete_file"}
 ALL_TOOLS = FILE_TOOLS | {"run_command"}
 SHELL_TOOLS = {"run_command", "terminal_tab"}
+CONVERSATION_TOOLS = {"ask_user", "report_progress"}
 CONFIRMATIONS = {
     "always": "Каждое действие",
     "files": "Запись и удаление файлов",
@@ -129,7 +130,48 @@ TAB_SCHEMA = {
     },
 }
 
+ASK_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "ask_user",
+        "description": ("Pause to ask the user one necessary clarification in their language. "
+                        "Call alone. The user can answer freely or skip. This does not grant permission."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "question": {"type": "string", "maxLength": 1000},
+                "options": {"type": "array", "maxItems": 5, "items": {"type": "string", "maxLength": 160},
+                            "description": "Optional distinct, short answers to choose from."},
+            },
+            "required": ["question"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+PROGRESS_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "report_progress",
+        "description": ("Show a brief plan or verified finding in the user's language and continue working. "
+                        "Use only if you cannot include ordinary text alongside a tool call. Never repeat an update."),
+        "parameters": {
+            "type": "object",
+            "properties": {"message": {"type": "string", "maxLength": 800}},
+            "required": ["message"],
+            "additionalProperties": False,
+        },
+    },
+}
+
 INSTRUCTIONS = (
+    "Work conversationally in the user's language. For multi-step tasks, include a short progress "
+    "message in assistant content alongside tool calls when useful: explain what you plan to check, "
+    "a finding, or why your approach changed. Do not narrate every call or use a fixed sequence. "
+    "If you can only emit tool calls, use report_progress for this, at most once between actions. "
+    "If a decision matters and you cannot infer it, call ask_user alone and wait for the answer. "
+    "Do not repeat the question in content, ask for secrets, or use questions for tool approvals. "
+    "If skipped, do not assume consent or repeat the question. Finish with the outcome and any limitations. "
     "Use the provided tools only when needed for the user's task. File tools include hidden files and directories "
     "but do not follow links or allow '..' path components. A truncated listing is incomplete. "
     "Check for and reuse existing project environments such as .venv/ before creating a new one. "
@@ -233,10 +275,29 @@ def validate(call, enabled=DEFAULT_TOOLS, *, full_access=False):
         raise OllamaError("Некорректный вызов инструмента.")
     name, args = func.get("name"), func.get("arguments")
     permission = "run_command" if name == "terminal_tab" else name
-    if not isinstance(name, str) or permission not in enabled or permission not in ALL_TOOLS:
+    if not isinstance(name, str) or permission not in enabled or permission not in ALL_TOOLS | CONVERSATION_TOOLS:
         raise OllamaError("Модель запросила недоступный инструмент.")
     if not isinstance(args, dict):
         raise InvalidArguments("Поле arguments должно быть объектом JSON.")
+    if name == "report_progress":
+        check_fields(args, ("message",))
+        text = args["message"]
+        if not isinstance(text, str) or not text.strip() or len(text) > 800 or not text.replace("\n", "").isprintable():
+            raise InvalidArguments("Укажите непустое сообщение в message длиной до 800 символов.")
+        return name, {"message": text.strip()}
+    if name == "ask_user":
+        check_fields(args, ("question",), ("options",))
+        question = args["question"]
+        if (not isinstance(question, str) or not question.strip() or len(question) > 1000
+                or not question.replace("\n", "").isprintable()):
+            raise InvalidArguments("Укажите непустой вопрос в question длиной до 1000 символов.")
+        options = args.get("options", [])
+        if (not isinstance(options, list) or len(options) > 5
+                or any(not isinstance(s, str) or not s.strip() or len(s) > 160 or not s.isprintable()
+                       for s in options)
+                or len({s.strip() for s in options}) != len(options)):
+            raise InvalidArguments("Параметр options: до 5 разных непустых строк по 160 символов.")
+        return name, {"question": question.strip(), "options": [s.strip() for s in options]}
     if name == "terminal_tab":
         action = args.get("action")
         required = {"list": ("action",), "new": ("action",),
@@ -437,11 +498,12 @@ class Workspace(WorkspaceSettings):
 class Approval:
     def __init__(self, call, *, enabled=DEFAULT_TOOLS, full_access=False):
         self.name, self.args = validate(call, enabled, full_access=full_access)
-        self.allowed = False
+        self.response = None
+        self.draft = ""
         self.decided = threading.Event()
 
-    def decide(self, allowed):
-        self.allowed = allowed
+    def decide(self, response):
+        self.response = response
         self.decided.set()
 
     def ask(self, emit, cancelled):
@@ -449,7 +511,7 @@ class Approval:
         while not self.decided.wait(.1):
             if cancelled.is_set():
                 return False
-        return self.allowed and not cancelled.is_set()
+        return self.response if not cancelled.is_set() else None
 
 
 class Report:
@@ -457,16 +519,28 @@ class Report:
         self.entry = {"name": name, "status": status, **fields}
 
 
-class CommandStarted:
-    """A tool call is waiting for its terminal."""
+class Progress:
+    def __init__(self, text):
+        self.text = text
+
+
+class ToolStarted:
+    """Transient label for an operation in progress, without raw arguments."""
+
+    def __init__(self, request):
+        self.entry = {"name": request.name}
+        for key in ("path", "tab_id", "action"):
+            if key in request.args:
+                self.entry[key] = request.args[key]
 
 
 def run(stream, server, body, workspace, emit, session=None):
     """Only explicit tool calls can retrieve results. Never parse actions from generated text."""
     messages = list(body["messages"])
-    enabled = workspace.enabled
+    enabled = workspace.enabled | CONVERSATION_TOOLS
     confirmation = workspace.confirmation
     tools = file_schemas(enabled, workspace.full_access)
+    tools.extend([ASK_SCHEMA, PROGRESS_SCHEMA])
     if workspace.full_access:
         instructions = (INSTRUCTIONS + "\nFull storage access on the host as the current user. "
                         "Use absolute paths from '/' or '~/' for your home. Relative paths start at '/'. "
@@ -501,6 +575,7 @@ def run(stream, server, body, workspace, emit, session=None):
     else:
         messages.insert(0, {"role": "system", "content": instructions})
     invalid_rounds = 0
+    progress_sent = False
     while not stream.cancelled.is_set():
         reply = {"role": "assistant", "content": "", "thinking": "", "tool_calls": []}
         requests = []
@@ -529,27 +604,45 @@ def run(stream, server, body, workspace, emit, session=None):
         if not reply["tool_calls"] or stream.cancelled.is_set():
             return
         messages.append(reply)
-        if reply["content"]:
-            emit({"message": {"content": "\n\n"}})
+        # A decision must reach the model before it plans any dependent action.
+        if len(requests) > 1 and any(c["function"]["name"] == "ask_user" for c in reply["tool_calls"]):
+            requests = [InvalidArguments("Вызовите ask_user отдельно и дождитесь ответа.") for _ in requests]
+        valid_round = False
         for call, request in zip(reply["tool_calls"], requests):
             if stream.cancelled.is_set():
                 return
+            if progress_sent and isinstance(request, Approval) and request.name == "report_progress":
+                request = InvalidArguments("Сообщение уже показано. Выполните действие или завершите ответ.")
             if isinstance(request, InvalidArguments):
                 name = call["function"]["name"]
                 emit(Report(name, "Ошибка", reason=request.reason, details=request.details))
                 messages.append({"role": "tool", "tool_name": name,
                                  "content": json.dumps(request.feedback(name), ensure_ascii=False)})
                 continue
+            valid_round = True
+            progress_sent = request.name == "report_progress"
+            if progress_sent:
+                emit(Progress(request.args["message"]))
+                messages.append({"role": "tool", "tool_name": request.name, "content": '{"shown": true}'})
+                continue
+            if request.name == "ask_user":
+                answer = request.ask(emit, stream.cancelled)
+                if stream.cancelled.is_set():
+                    return
+                result = {"answer": answer} if answer else {"skipped": True}
+                messages.append({"role": "tool", "tool_name": request.name,
+                                 "content": json.dumps(result, ensure_ascii=False)})
+                continue
             ask = needs_confirmation(confirmation, request.name, request.args)
-            allowed = not ask or request.ask(emit, stream.cancelled)
+            allowed = not ask or request.ask(emit, stream.cancelled) is True
             if stream.cancelled.is_set():
                 return
+            if allowed:
+                emit(ToolStarted(request))
             if not allowed:
                 result = {"error": "User denied this operation. Do not retry."}
                 status = "Отклонено"
             elif request.name in SHELL_TOOLS:
-                if request.name == "run_command" or request.args["action"] in ("read", "send_keys"):
-                    emit(CommandStarted())
                 if request.name == "run_command":
                     result = session.run(request.args, stream.cancelled,
                                          system_path=confirmation == "files" and not ask)
@@ -584,7 +677,7 @@ def run(stream, server, body, workspace, emit, session=None):
             messages.append({"role": "tool", "tool_name": request.name,
                              "content": json.dumps(result, ensure_ascii=False)})
         # Bound failed correction loops without limiting useful tool calls.
-        if all(isinstance(request, InvalidArguments) for request in requests):
+        if not valid_round:
             invalid_rounds += 1
             if invalid_rounds >= 3 and not stream.cancelled.is_set():
                 raise OllamaError("Модель три раза подряд прислала только вызовы с ошибками в параметрах.")

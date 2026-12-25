@@ -5,7 +5,7 @@ from datetime import datetime, date
 from pathlib import Path
 
 from .i18n import set_language, tr
-from . import APP_ID, agent, dialogs, ollama
+from . import APP_ID, agent, dialogs, ollama, timeline
 from .conversation import Answer, Composer, approval_card, question, welcome
 from .store import Store, export_markdown
 from .ui import (ACCENTS, Adw, CENTER, Gdk, Gio, GLib, Gtk, button, clear, column, icon,
@@ -25,7 +25,9 @@ class Job:
         self.session = session
         self.cloud = cloud
         self.pending = None
-        self.command_running = False
+        self.running_tool = None
+        if workspace:
+            chat["messages"][-1]["steps"] = []
 
     def run(self):
         try:
@@ -49,20 +51,27 @@ class Job:
                 return True
             if isinstance(event, agent.Approval):
                 self.pending = event
-                self.command_running = False
+                if event.name == "ask_user":
+                    message["steps"].append({"kind": "question", "question": event.args["question"]})
                 continue
-            if isinstance(event, agent.CommandStarted):
-                self.command_running = True
+            if isinstance(event, agent.ToolStarted):
+                self.running_tool = event.entry
+                continue
+            if isinstance(event, agent.Progress):
+                timeline.append_text(message, "content", event.text, progress=True)
                 continue
             if isinstance(event, agent.Report):
-                self.command_running = False
-                message.setdefault("actions", []).append(event.entry)
+                self.running_tool = None
+                timeline.append_action(message, event.entry)
                 continue
             if "error" in event:
                 message["error"] = event["error"]
             chunk = event.get("message", {})
-            message["content"] += chunk.get("content", "")
-            message["thinking"] += chunk.get("thinking", "")
+            for kind in ("thinking", "content"):
+                if self.workspace:
+                    timeline.append_text(message, kind, chunk.get(kind))
+                else:
+                    message[kind] += chunk.get(kind, "")
             count, ns = event.get("eval_count"), event.get("eval_duration")
             if isinstance(count, int) and isinstance(ns, int) and ns > 0:
                 message["stats"] = f"{count} ток.  ·  {count * 1e9 / ns:.1f} ток./с"
@@ -583,13 +592,7 @@ class Window(Adw.ApplicationWindow):
                     self.answer = Answer(msg, self.busy and last, self.retry if last else None)
                     self.messages.append(self.answer)
             if self.busy:
-                job = self.jobs[self.chat["id"]]
-                if job.pending:
-                    self.answer.wait.set_visible(False)
-                    self.messages.append(approval_card(job, self.decide))
-                elif job.command_running:
-                    self.answer.wait.set_visible(True)
-                    self.answer.state.set_text(tr("Выполняется команда Bash…"))
+                self.show_job(self.jobs[self.chat["id"]])
         self.connection_ui()
         self.menu_items()
         self.history()
@@ -680,31 +683,41 @@ class Window(Adw.ApplicationWindow):
             return False
         if job.events.empty():
             return True
-        message = job.chat["messages"][-1]
-        count = len(message.get("actions", []))
-        running = job.command_running
         if job.collect():
             self.finish(job)
             return False
-        if job.pending or running != job.command_running or len(message.get("actions", [])) != count:
-            if job.chat is self.chat:
-                self.render()
-                if job.pending:
-                    GLib.idle_add(self.bottom)
-            elif job.pending:
-                self.history()
-                self.toast(tr("Требуется подтверждение: ") + job.chat["title"])
-        elif job.chat is self.chat:
+        if job.chat is self.chat:
             self.answer.update(job.chat["messages"][-1])
+            self.show_job(job)
+        if job.pending:
+            self.history()
+            if job.chat is self.chat:
+                GLib.idle_add(self.bottom)
+            else:
+                prefix = "Агент ждёт ответа: " if job.pending.name == "ask_user" else "Требуется подтверждение: "
+                self.toast(tr(prefix) + job.chat["title"])
         return True
 
-    def decide(self, job, request, allowed):
+    def show_job(self, job):
+        if job.pending:
+            self.answer.wait.set_visible(False)
+            self.messages.append(approval_card(job, self.decide))
+        elif job.running_tool:
+            self.answer.show_tool(job.running_tool)
+
+    def decide(self, job, request, response):
         if (self.closing or self.chat is not job.chat or job.pending is not request
                 or self.jobs.get(self.chat["id"]) is not job):
             return
+        message = job.chat["messages"][-1]
+        if request.name == "ask_user":
+            message["steps"][-1]["answer"] = response
         job.pending = None
-        request.decide(allowed)
-        self.render()
+        self.messages.remove(self.messages.get_last_child())
+        self.answer.update(message)
+        self.answer.wait.set_visible(True)
+        request.decide(response)
+        self.history()
 
     def finish(self, job):
         self.jobs.pop(job.chat["id"])

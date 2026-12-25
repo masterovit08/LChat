@@ -136,7 +136,8 @@ class TestAgent(unittest.TestCase):
         self.assertIn("denied", request["messages"][-1]["content"])
         self.assertIn("Full storage", request["messages"][0]["content"])
         self.assertNotIn(absolute, str(request))
-        self.assertEqual([item["function"]["name"] for item in request["tools"]], ["read_file"])
+        self.assertEqual({item["function"]["name"] for item in request["tools"]},
+                         {"read_file", "ask_user", "report_progress"})
         self.assertIn("Absolute", request["tools"][0]["function"]["parameters"]["properties"]["path"]["description"])
 
     def test_workspace_instructions_and_command_stream(self):
@@ -427,7 +428,8 @@ class TestAgent(unittest.TestCase):
             func = {"function": {"name": "run_command", "arguments": args}}
             stream = FakeStream([{"tool_calls": [func]}], [{"content": "Done"}])
             agent.run(stream, "", self.body, workspace, emit, session)
-            self.assertEqual(stream.requests[0]["tools"], [agent.COMMAND_SCHEMA, agent.TAB_SCHEMA])
+            self.assertEqual(stream.requests[0]["tools"],
+                             [agent.ASK_SCHEMA, agent.PROGRESS_SCHEMA, agent.COMMAND_SCHEMA, agent.TAB_SCHEMA])
             self.assertEqual(len(approvals), 1)
             self.assertEqual(bool(commands), execute)
             self.assertEqual((self.root / path).exists(), execute)
@@ -441,7 +443,8 @@ class TestAgent(unittest.TestCase):
         stream = FakeStream([{"tool_calls": [write]}])
         with self.assertRaises(ollama.OllamaError):
             agent.run(stream, "", self.body, limited, lambda _: self.fail("Disabled tool"))
-        self.assertEqual({t["function"]["name"] for t in stream.requests[0]["tools"]}, limited.enabled)
+        self.assertEqual({t["function"]["name"] for t in stream.requests[0]["tools"]},
+                         limited.enabled | agent.CONVERSATION_TOOLS)
         with self.assertRaises(ollama.OllamaError):
             limited.execute(write)
         self.assertFalse((self.root / "x").exists())
@@ -569,7 +572,8 @@ class TestAgent(unittest.TestCase):
 
         agent.run(stream, "", self.body, self.workspace, emit)
         self.assertEqual(len(stream.requests), 2)
-        self.assertEqual({t["function"]["name"] for t in stream.requests[0]["tools"]}, agent.DEFAULT_TOOLS)
+        self.assertEqual({t["function"]["name"] for t in stream.requests[0]["tools"]},
+                         agent.DEFAULT_TOOLS | agent.CONVERSATION_TOOLS)
         assistant, one, two = stream.requests[1]["messages"][-3:]
         self.assertEqual(assistant["tool_calls"], [read, create])
         self.assertEqual(assistant["thinking"], "plan")
@@ -590,6 +594,55 @@ class TestAgent(unittest.TestCase):
 
         agent.run(stream, "", self.body, self.workspace, stop)
         self.assertEqual(len(stream.requests), 1)
+        self.assertFalse((self.root / "x").exists())
+
+    def test_questions_pause_even_without_approvals_and_can_be_skipped(self):
+        workspace = agent.Workspace(self.root, confirmation="never")
+        ask = {"function": {"name": "ask_user", "arguments": {"question": "Which?", "options": ["A", "B"]}}}
+        for answer in ["A", "Другое", None]:
+            stream = FakeStream([{"tool_calls": [ask]}], [{"content": "Done"}])
+            events = []
+
+            def emit(event):
+                if isinstance(event, agent.Approval):
+                    events.append(event.name)
+                    event.decide(answer)
+
+            agent.run(stream, "", self.body, workspace, emit)
+            self.assertEqual(events, ["ask_user"])
+            result = stream.requests[-1]["messages"][-1]
+            self.assertEqual(result["tool_name"], "ask_user")
+            self.assertEqual(json.loads(result["content"]), {"answer": answer} if answer else {"skipped": True})
+        stream = FakeStream([{"tool_calls": [ask]}])
+        agent.run(stream, "", self.body, workspace,
+                  lambda e: stream.cancelled.set() if isinstance(e, agent.Approval) else None)
+        self.assertEqual(len(stream.requests), 1)
+
+    def test_progress_only_loop_is_bounded(self):
+        progress = {"function": {"name": "report_progress", "arguments": {"message": "Checking."}}}
+        stream = FakeStream(*[[{"tool_calls": [progress]}] for _ in range(4)])
+        events = []
+        with self.assertRaisesRegex(ollama.OllamaError, "три раза"):
+            agent.run(stream, "", self.body, self.workspace, events.append)
+        self.assertEqual([e.text for e in events if isinstance(e, agent.Progress)], ["Checking."])
+        self.assertFalse(any(isinstance(e, agent.Approval) for e in events))
+
+    def test_clarification_cannot_authorize_or_bundle_writes(self):
+        ask = {"function": {"name": "ask_user", "arguments": {"question": "Which file?"}}}
+        create = call("create_file", "x", content="blocked")
+        stream = FakeStream([{"tool_calls": [ask, create]}], [{"tool_calls": [ask]}],
+                            [{"tool_calls": [create]}], [{"content": "Done"}])
+        pending = []
+
+        def emit(event):
+            if isinstance(event, agent.Approval):
+                pending.append(event.name)
+                event.decide("x" if event.name == "ask_user" else False)
+
+        agent.run(stream, "", self.body, self.workspace, emit)
+        self.assertEqual(pending, ["ask_user", "create_file"])
+        for result in stream.requests[1]["messages"][-2:]:
+            self.assertEqual(json.loads(result["content"])["code"], "invalid_arguments")
         self.assertFalse((self.root / "x").exists())
 
     def test_many_actions_in_one_turn(self):
@@ -614,6 +667,10 @@ class TestAgent(unittest.TestCase):
     def test_invalid_arguments_get_specific_feedback_without_execution(self):
         workspace = agent.Workspace(self.root, enabled=agent.ALL_TOOLS, confirmation="never")
         for name, args, expected in [
+                ("ask_user", {"question": " "}, "question"),
+                ("report_progress", {"message": "x"*801}, "message"),
+                ("ask_user", {"question": "Choose", "options": ["x", " x "]}, "options"),
+                ("ask_user", {"question": "Choose", "options": ["private", 2]}, "options"),
                 ("read_file", {"path": "private", "extra": True}, "Only these are allowed: path"),
                 ("read_file", "../private", "JSON object"),
                 ("read_file", {"path": "../private"}, "relative path"),

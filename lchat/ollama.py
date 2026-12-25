@@ -6,6 +6,8 @@ import socket
 import threading
 from urllib.parse import urlsplit
 
+from .timeline import turns
+
 
 DEFAULT_SERVER = "http://127.0.0.1:11434"
 
@@ -102,8 +104,10 @@ def payload(model, messages, settings):
     if settings["system"].strip():
         history.append({"role": "system", "content": settings["system"].strip()})
     for msg in messages:
-        text = msg["content"]
-        row = {"role": msg["role"], "content": text}
+        if msg["role"] == "assistant":
+            history.extend({"role": role, "content": text} for role, text in turns(msg) if text)
+            continue
+        row = {"role": msg["role"], "content": msg["content"]}
         for file in msg.get("files", []):
             if "image" in file:
                 row.setdefault("images", []).append(file["image"])

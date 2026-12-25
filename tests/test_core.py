@@ -35,6 +35,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class TestTransport(unittest.TestCase):
+    app = None
+
     def setUp(self):
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server = f"http://127.0.0.1:{self.httpd.server_port}/ollama"
@@ -113,11 +115,9 @@ class TestTransport(unittest.TestCase):
         stream.run(self.server, {}, cancel)
         self.assertEqual(len(events), 1)
 
-    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
-    def test_chat_window(self):
-        from lchat import agent, dialogs
+    def open_window(self):
         from lchat.app import Application, Window
-        from lchat.ui import Adw, Gdk, Gio, GLib, Gtk
+        from lchat.ui import Gio, GLib
 
         def wait_until(predicate):
             loop = GLib.MainLoop()
@@ -138,15 +138,16 @@ class TestTransport(unittest.TestCase):
                 self.fail("Истекло время ожидания интерфейса")
 
         self.httpd.reply = b'{"message":{"content":"## Answer"}}\n{"done":true}\n'
-        app = Application()
-        app.set_flags(Gio.ApplicationFlags.NON_UNIQUE)
-        app.register(None)
+        if self.app is None:
+            type(self).app = Application()
+            self.app.set_flags(Gio.ApplicationFlags.NON_UNIQUE)
+            self.app.register(None)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         store = Store(directory.name)
         store.select(self.server, "a:1")
         store.db.close()
-        window = Window(app, directory.name)
+        window = Window(self.app, directory.name)
         window.present()
 
         def close():
@@ -155,6 +156,111 @@ class TestTransport(unittest.TestCase):
 
         self.addCleanup(close)
         wait_until(lambda: not window.loading)
+        return window, directory, wait_until
+
+    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    def test_agent_timeline(self):
+        from lchat.conversation import Answer
+        from lchat.ui import Gtk
+
+        def widgets(parent):
+            child = parent.get_first_child()
+            while child:
+                yield child
+                yield from widgets(child)
+                child = child.get_next_sibling()
+
+        def labels(parent):
+            return [w.get_text() for w in widgets(parent) if isinstance(w, Gtk.Label)]
+
+        def response(*messages):
+            return b"".join(json.dumps({"message": m}).encode() + b"\n" for m in messages) + b'{"done":true}\n'
+
+        def tool(name, **args):
+            return {"tool_calls": [{"function": {"name": name, "arguments": args}}]}
+
+        window, directory, wait_until = self.open_window()
+        window.select_model("b:2")
+        wait_until(window.composer.agent_button.get_sensitive)
+        window.set_workspace(directory.name)
+        wait_until(lambda: window.workspace)
+        window.workspace.confirmation = "never"
+        (Path(directory.name) / "notes").write_text("private file contents")
+        rounds = iter([
+            response({"thinking": "first thought"}, {"content": "I will "}, {"content": "check."},
+                     tool("list_directory", path=".")),
+            response({"content": "Found **notes**."}, tool("ask_user", question="Which format?", options=["A", "B"])),
+            response({"thinking": "second thought"}, tool("read_file", path="notes"),
+                     tool("report_progress", message="Checking the format.")),
+            response(tool("ask_user", question="Which language?", options=["English", "Russian"])),
+            response({"content": "## Finished"}),
+        ])
+        self.httpd.reply = lambda _: next(rounds)
+        window.composer.insert("Review notes")
+        window.send()
+        ident = window.chat["id"]
+        job = window.jobs[ident]
+        wait_until(lambda: job.pending)
+        self.assertEqual(job.pending.args["question"], "Which format?")
+        self.assertIn("I will check.", labels(window.answer.flow))
+        self.assertIn("Found notes.", labels(window.answer.flow))
+        card = window.messages.get_last_child()
+        entry = next(w for w in widgets(card) if isinstance(w, Gtk.Entry))
+        entry.set_text("Custom format")
+        window.new_chat()
+        window.open_chat(ident)
+        card = window.messages.get_last_child()
+        entry = next(w for w in widgets(card) if isinstance(w, Gtk.Entry))
+        self.assertEqual(entry.get_text(), "Custom format")
+        entry.emit("activate")
+        wait_until(lambda: job.pending)
+        self.assertEqual(job.pending.args["question"], "Which language?")
+        self.assertIn("Custom format", labels(window.answer.flow))
+        card = window.messages.get_last_child()
+        option = next(w for w in widgets(card) if isinstance(w, Gtk.Button) and "English" in labels(w))
+        option.emit("clicked")
+        wait_until(lambda: not window.busy)
+        self.assertEqual(json.loads(self.httpd.body["messages"][-1]["content"]), {"answer": "English"})
+        window.open_chat(ident)
+        saved = window.chat["messages"][-1]
+        self.assertEqual([s["kind"] for s in saved["steps"]],
+                         ["thinking", "content", "action", "content", "question", "thinking", "action",
+                          "content", "question", "content"])
+        self.assertNotIn("private file contents", str(saved))
+        self.assertEqual(saved["content"], "I will check.\n\nFound **notes**.\n\nChecking the format.\n\n## Finished")
+        flow = window.answer.flow
+        text = labels(flow)
+        ordered = ["I will check.", "Показать содержимое папки · . — Выполнено", "Found notes.",
+                   "Which format?", "Custom format", "Прочитать файл · notes — Выполнено",
+                   "Checking the format.", "Which language?", "English", "Finished"]
+        self.assertEqual([s for s in text if s in ordered], ordered)
+        self.assertEqual(sum(isinstance(w, Gtk.Expander) for w in widgets(flow)), 2)
+        tool_labels = [w for w in widgets(flow) if w.has_css_class("tool-text")]
+        self.assertEqual(len(tool_labels), 2)
+        self.assertFalse(any(w.has_css_class("caption") for w in tool_labels))
+        previous = Answer({k: v for k, v in saved.items() if k != "steps"}, False, None)
+        self.assertIn("Прочитать файл · notes — Выполнено", labels(previous))
+        exported = export_markdown(window.chat)
+        self.assertIn("Which format?\n\n## Вы\n\nCustom format", exported)
+        self.assertNotIn("first thought", exported)
+        window.set_workspace(directory.name)
+        wait_until(lambda: window.workspace)
+        self.httpd.reply = response({"content": "OK"})
+        window.composer.insert("Continue")
+        window.send()
+        wait_until(lambda: not window.busy)
+        history = self.httpd.body["messages"]
+        self.assertEqual([m["content"] for m in history if m["role"] == "user"],
+                         ["Review notes", "Custom format", "English", "Continue"])
+        for secret in ("first thought", "private file contents", "workspace_key"):
+            self.assertNotIn(secret, str(history))
+
+    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    def test_chat_window(self):
+        from lchat import agent, dialogs
+        from lchat.ui import Adw, Gdk, Gtk
+
+        window, directory, wait_until = self.open_window()
         self.assertEqual(window.accent, "purple")
         self.assertFalse(window.composer.agent_button.get_sensitive())
         window.store.preferences(accent="green")

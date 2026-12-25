@@ -47,6 +47,39 @@ class TestAgent(unittest.TestCase):
             run(call("replace_text", "sub/file.txt", old="мир", new="снова"))
         self.assertEqual(run(call("read_file", "sub/file.txt")), {"content": "Привет, друг!"})
 
+    def test_listing_shows_existing_environment_without_exposing_secrets(self):
+        (self.root / ".venv").mkdir()
+        (self.root / ".venv/pyvenv.cfg").write_text("home = /usr/bin\n")
+        (self.root / ".env").write_text("TOKEN=private-value")
+        listing = call("list_directory", ".")
+        stream = FakeStream([{"tool_calls": [listing, call("read_file", ".env")]}], [{"content": "Done"}])
+        approvals = []
+
+        def emit(event):
+            if isinstance(event, agent.Approval):
+                approvals.append(event.args["path"])
+                event.decide(event.name == "list_directory")
+
+        agent.run(stream, "", self.body, self.workspace, emit)
+        self.assertEqual(approvals, [".", ".env"])
+        listed, denied = stream.requests[-1]["messages"][-2:]
+        self.assertEqual(json.loads(listed["content"])["entries"], [".env", ".venv/"])
+        self.assertIn("error", json.loads(denied["content"]))
+        self.assertNotIn("private-value", str(stream.requests))
+        run = self.workspace.execute
+        self.assertEqual(run(call("list_directory", ".venv"))["entries"], ["pyvenv.cfg"])
+        self.assertEqual(run(call("read_file", "./.venv/pyvenv.cfg"))["content"], "home = /usr/bin\n")
+
+    def test_incomplete_listing_is_marked(self):
+        for i in range(agent.MAX_ENTRIES):
+            (self.root / f".item-{i}").touch()
+        listing = call("list_directory", ".")
+        self.assertFalse(self.workspace.execute(listing).get("truncated"))
+        (self.root / ".extra").mkdir()
+        result = self.workspace.execute(listing)
+        self.assertEqual(len(result["entries"]), agent.MAX_ENTRIES)
+        self.assertTrue(result["truncated"])
+
     def test_workspace_label(self):
         self.assertEqual(self.workspace.display_path(), "project")
         self.assertEqual(self.workspace.display_path("sub/file.txt"), "project/sub/file.txt")
@@ -365,12 +398,12 @@ class TestAgent(unittest.TestCase):
     def test_confirmation_modes(self):
         calls = [
             call("list_directory", "."),
-            call("create_file", "text", content="one"),
-            call("read_file", "text"),
-            call("replace_text", "text", old="one", new="two"),
-            call("edit_file", "text", edits=[{"old": "two", "new": "three"}]),
-            {"function": {"name": "run_command", "arguments": {"command": "cat text"}}},
-            call("delete_file", "text"),
+            call("create_file", ".gitignore", content="one"),
+            call("read_file", ".gitignore"),
+            call("replace_text", ".gitignore", old="one", new="two"),
+            call("edit_file", ".gitignore", edits=[{"old": "two", "new": "three"}]),
+            {"function": {"name": "run_command", "arguments": {"command": "cat .gitignore"}}},
+            call("delete_file", ".gitignore"),
         ]
         for mode, expected in [("always", list(range(7))), ("files", [1, 3, 4, 6]),
                                ("commands", [5]), ("never", [])]:
@@ -392,7 +425,7 @@ class TestAgent(unittest.TestCase):
                 self.assertEqual(approvals, [calls[i]["function"]["name"] for i in expected])
                 self.assertEqual(len(reports), len(calls))
                 self.assertEqual(json.loads(stream.requests[-1]["messages"][-2]["content"])["output"], "three")
-                self.assertFalse((self.root / "text").exists())
+                self.assertFalse((self.root / ".gitignore").exists())
 
     def test_file_policy_checks_shell_writes(self):
         for command in ["rm text", "echo 1 > text", "cat text; touch file", "ls $(pwd)",
@@ -415,7 +448,7 @@ class TestAgent(unittest.TestCase):
         workspace = agent.Workspace(self.root, enabled={"delete_file"}, confirmation="never")
         (self.root / "link").symlink_to(path)
         (self.root / "dir").mkdir()
-        for name in ("link", "dir", "../outside", ".hidden"):
+        for name in ("link", "dir", "../outside", "."):
             with self.assertRaises((ValueError, OSError, ollama.OllamaError)):
                 workspace.execute(call("delete_file", name))
         self.assertEqual(path.read_text(), "test")
@@ -437,13 +470,36 @@ class TestAgent(unittest.TestCase):
         (self.root / "binary").write_bytes(b"abc\0def")
         (self.root / "large").write_bytes(b"x" * (agent.MAX_BYTES + 1))
         os.mkfifo(self.root / "fifo")
-        for path in ["../outside", str(outside), ".hidden", "directory/outside", "link", "hardlink",
+        for path in ["../outside", str(outside), ".", "directory/outside", "link", "hardlink",
                      "binary", "large", "fifo"]:
             with self.subTest(path=path), self.assertRaises((ollama.OllamaError, OSError, ValueError)):
                 self.workspace.execute(call("read_file", path))
         with self.assertRaises(OSError):
             self.workspace.execute(call("create_file", "directory/new", content="blocked"))
         self.assertFalse((self.root.parent / "new").exists())
+        self.assertEqual(outside.read_text(), "unchanged")
+
+    def test_hidden_paths_cannot_escape_workspace(self):
+        outside = self.root.parent / ".secret"
+        outside.write_text("unchanged")
+        (self.root / ".config").mkdir()
+        (self.root / ".config/.link").symlink_to(outside)
+        (self.root / ".alias").symlink_to(self.root.parent)
+        run = agent.Workspace(self.root, enabled=agent.FILE_TOOLS).execute
+        self.assertEqual(run(call("list_directory", "."))["entries"], [".config/"])
+        self.assertEqual(run(call("list_directory", ".config"))["entries"], [])
+        for path in ("..", ".config/..", ".config/../..", str(self.root / ".config")):
+            with self.subTest(path=path), self.assertRaises(ollama.OllamaError):
+                run(call("list_directory", path))
+        with self.assertRaises(OSError):
+            run(call("list_directory", ".alias"))
+        for path in (".config/../../.secret", ".config/.link", ".alias/.secret"):
+            for name in ("read_file", "delete_file"):
+                with self.subTest(name=name, path=path), self.assertRaises((ollama.OllamaError, OSError, ValueError)):
+                    run(call(name, path))
+        with self.assertRaises(OSError):
+            run(call("create_file", ".alias/.new", content="blocked"))
+        self.assertFalse((self.root.parent / ".new").exists())
         self.assertEqual(outside.read_text(), "unchanged")
 
     def test_streamed_calls_and_denial(self):

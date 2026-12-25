@@ -80,7 +80,9 @@ Changing the policy does not enable any tools. **Bash commands can perform file 
 
 The approval card shows the workspace name and relative path, such as `Fieldnotes/summary.md`. Flatpak grants access to the original files through the document portal. Changes affect those files directly.
 
-- Directory listings return up to 200 names. File tools work with UTF-8 text files up to 64 KiB. They reject hidden paths, `..` and symbolic links.
+- Directory listings include hidden names such as `.venv/`, `.git/` and `.gitignore`. They return up to 200 names and flag incomplete results. The agent is instructed to check for existing project environments before creating one.
+- Hidden files follow the same tool permissions and approval policy as other files. **Reading `.env` can send secrets to the model.** Keep **Every action** enabled to review each read. Listing a directory shares names only.
+- File tools work with UTF-8 text files up to 64 KiB. They reject absolute paths, `..` path components and symbolic links.
 - **Create files** never overwrites an existing file. **Delete files** permanently removes one file per call.
 - A single `edit_file` call can propose [several edits to one file](docs/edits.png). The preview marks removals with `−` and additions with `+`. For repeated text, the agent can select a particular occurrence or replace every match. LChat checks each edit against the original text. If a match is missing, ambiguous or overlaps another edit, the file stays unchanged and the agent receives the failing edit number.
 

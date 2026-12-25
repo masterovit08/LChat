@@ -145,6 +145,10 @@ class AgentMenu(Gtk.Popover):
             check = Gtk.CheckButton(child=line, css_classes=["tool-choice"])
             if "run_command" in names:
                 check.set_tooltip_text(tr("Команда получит права вашего пользователя за пределами рабочей папки."))
+            elif "list_directory" in names:
+                check.set_tooltip_text(tr("В список входят имена скрытых файлов и папок."))
+            elif "read_file" in names:
+                check.set_tooltip_text(tr("Модель может получить содержимое скрытых файлов, включая .env."))
             check.connect("toggled", self.toggle, names)
             self.checks[image] = check
             box.append(check)

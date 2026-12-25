@@ -171,7 +171,10 @@ EN = {
     "Выбрать": "Select",
     "Команды Bash": "Bash commands",
     "Просмотр папок": "List folders",
+    "В список входят имена скрытых файлов и папок.": "Listings include hidden file and folder names.",
     "Чтение файлов": "Read files",
+    "Модель может получить содержимое скрытых файлов, включая .env.":
+        "The model can receive the contents of hidden files, including .env.",
     "Создание файлов": "Create files",
     "Правка файлов": "Edit files",
     "Удаление файлов": "Delete files",
@@ -227,8 +230,8 @@ EN = {
     "Для запуска Bash нужна только команда.": "Bash expects only a command.",
     "Некорректные параметры инструмента.": "Invalid tool arguments.",
     "Слишком большой запрос инструмента.": "Tool request too large.",
-    "Недопустимый путь. Доступны только видимые файлы в выбранной папке.":
-        "Invalid path. Only visible files in the selected folder are accessible.",
+    "Недопустимый путь. Укажите относительный путь внутри рабочей папки без «..».":
+        "Invalid path. Use a relative path inside the workspace without “..” components.",
     "Для замены нужен непустой исходный текст.": "The text to replace cannot be empty.",
     "Выберите отдельную рабочую папку.": "Choose a dedicated workspace folder.",
     "Рабочая папка изменилась. Выберите её заново.": "The workspace has changed. Select it again.",

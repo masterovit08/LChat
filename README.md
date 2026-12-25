@@ -116,6 +116,8 @@ LChat resolves a folder selected through the document portal to its original hos
 
 Click the terminal icon beside **Agent** or press `` Ctrl+` `` to open the [terminal panel](docs/terminal.png). It appears on the right, or over the chat in narrow windows. Click **+** for another tab in the current folder. Click the folder name to choose a different directory. Each tab keeps its own output, draft and command history.
 
+The `$` prompt appears when the tab is ready for a command. It disappears while a command runs and returns when the process exits or stops. You can use another idle tab in the meantime.
+
 Click inside a tab, type a command and press `Enter`. Use `↑` and `↓` to browse history. Manual commands work without a model. LChat never forwards manual input or output through its terminal tools, even if you type in an idle agent tab.
 
 ### Agent tabs

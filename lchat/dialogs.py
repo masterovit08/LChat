@@ -252,8 +252,8 @@ class TerminalTabs(Gtk.Box):
         page = self.view.append(terminal)
         terminal.page = page
         terminal.update_language()
-        self.view.set_selected_page(page)
         if not tab:
+            self.view.set_selected_page(page)
             terminal.entry.grab_focus()
         return terminal
 
@@ -302,15 +302,17 @@ class TerminalTabs(Gtk.Box):
         if tab.id not in tab.session.tabs:
             return
         terminal = next((p.get_child() for p in self.pages() if p.get_child().tab is tab), None)
-        if event.command is not None or event.select:
-            if not terminal:
-                terminal = self.add(tab.session.workspace, tab)
-            self.view.set_selected_page(terminal.page)
-            self.window.pane.set_show_sidebar(True)
-            if not event.select:
-                prompt = f"[{tr('Агент')} · {terminal.workspace.name}] $ {event.command}"
-                terminal.begin(tab, prompt)
-        elif terminal:
+        if not terminal and (event.created or event.command is not None):
+            terminal = self.add(tab.session.workspace, tab)
+        if event.command is not None:
+            # Only reveal the target when opening a hidden panel. The page
+            # being viewed never determines where a command runs.
+            if not self.window.pane.get_show_sidebar():
+                self.view.set_selected_page(terminal.page)
+                self.window.pane.set_show_sidebar(True)
+            prompt = f"[{tr('Агент')} · {terminal.workspace.name}] $ {event.command}"
+            terminal.begin(tab, prompt)
+        elif terminal and not event.created:
             terminal.display(tab, event.output, event.done)
 
 

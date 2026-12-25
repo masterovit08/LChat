@@ -54,7 +54,7 @@ CONFIRMATIONS = {
 
 
 def needs_confirmation(mode, name, args):
-    if name == "terminal_tab" and args["action"] in ("new", "select"):
+    if name == "terminal_tab" and args["action"] == "new":
         return False
     if mode == "files":
         if name == "terminal_tab":
@@ -87,16 +87,16 @@ COMMAND_SCHEMA = {
     "type": "function",
     "function": {
         "name": "run_command",
-        "description": ("Run Bash in the selected agent tab, creating the first tab if needed. "
+        "description": ("Run Bash in one specific idle agent tab. Get its tab_id from terminal_tab first. "
                         "Returns tab_id, running, output and, when finished, exit_code. "
                         "A running command keeps its tab until it exits."),
         "parameters": {
             "type": "object",
             "properties": {
                 "command": {"type": "string", "description": "Exact Bash command to run."},
-                "tab_id": {"type": "integer", "minimum": 1, "description": "Optionally target an idle tab."},
+                "tab_id": {"type": "integer", "minimum": 1, "description": "ID returned by new or list."},
             },
-            "required": ["command"],
+            "required": ["command", "tab_id"],
             "additionalProperties": False,
         },
     },
@@ -106,13 +106,13 @@ TAB_SCHEMA = {
     "type": "function",
     "function": {
         "name": "terminal_tab",
-        "description": ("Open and select an empty agent tab (new), list tabs, select an existing tab, "
-                        "read its latest agent output, or send a keyboard shortcut to its running command."),
+        "description": ("Create an empty agent tab and return its tab_id (new), list tabs with IDs and "
+                        "availability, read agent output, or send a shortcut to a running agent command."),
         "parameters": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["new", "list", "select", "read", "send_keys"]},
-                "tab_id": {"type": "integer", "minimum": 1, "description": "Required for select, read and send_keys."},
+                "action": {"type": "string", "enum": ["new", "list", "read", "send_keys"]},
+                "tab_id": {"type": "integer", "minimum": 1, "description": "Required for read and send_keys."},
                 "keys": {"type": "string", "enum": ["Ctrl+C"],
                          "description": "Required for send_keys. Ctrl+C interrupts the running command."},
                 "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 30,
@@ -188,6 +188,10 @@ def apply_edits(text, edits):
     return "".join(chunks).encode(), len(spans)
 
 
+class MissingTabId(OllamaError):
+    """The model can recover by requesting a tab ID before retrying."""
+
+
 def validate(call, enabled=DEFAULT_TOOLS):
     func = call.get("function") if isinstance(call, dict) else None
     if not isinstance(func, dict):
@@ -202,7 +206,7 @@ def validate(call, enabled=DEFAULT_TOOLS):
             raise OllamaError("Некорректные параметры инструмента.")
     if name == "terminal_tab":
         action = args.get("action")
-        required = {"list": {"action"}, "new": {"action"}, "select": {"action", "tab_id"},
+        required = {"list": {"action"}, "new": {"action"},
                     "read": {"action", "tab_id"}, "send_keys": {"action", "tab_id", "keys"}}
         wait = args.get("wait_seconds", 0)
         fields = set(args) - ({"wait_seconds"} if action == "read" else set())
@@ -218,6 +222,9 @@ def validate(call, enabled=DEFAULT_TOOLS):
             shell.validate(args["command"])
         except ValueError as exc:
             raise OllamaError(str(exc)) from exc
+        if "tab_id" not in args:
+            raise MissingTabId("run_command requires tab_id. Call terminal_tab with action='new' or "
+                               "action='list' first, then use an available ID from the result.")
         return name, args
     if not isinstance(args, dict) or set(args) != {"path", *TOOLS[name][2]}:
         raise OllamaError("Некорректные параметры инструмента.")
@@ -396,10 +403,12 @@ def run(stream, server, body, workspace, emit, session=None):
         instructions += (
             " Use run_command only for commands requested by the user. Bash runs on the host. "
             "Stay in the selected folder. Run all commands normally, without '&' or nohup. "
+            "Every run_command requires an explicit tab_id. There is no default tab. "
+            "Call terminal_tab(action='new') and wait for its tab_id before running a command, "
+            "or reuse an available tab_id from terminal_tab(action='list'). Never guess an ID. "
             "If running=true, the command continues in that tab. Do not restart it. "
-            "To work concurrently use terminal_tab(action='new') then run_command in the new tab. "
-            "Use terminal_tab(action='list') to find tabs, action='select' with tab_id to switch, "
-            "or action='read' with tab_id and optional wait_seconds to check output and completion. "
+            "For concurrent work pass a DIFFERENT available tab_id, creating another tab if needed. "
+            "Use terminal_tab(action='read', tab_id=...) with optional wait_seconds to check completion. "
             "To interrupt a running command use terminal_tab(action='send_keys', tab_id=..., keys='Ctrl+C'). "
             "Check running before assuming the process exited.")
     if messages and messages[0]["role"] == "system":
@@ -408,6 +417,7 @@ def run(stream, server, body, workspace, emit, session=None):
         messages.insert(0, {"role": "system", "content": instructions})
     while not stream.cancelled.is_set():
         reply = {"role": "assistant", "content": "", "thinking": "", "tool_calls": []}
+        requests = []
 
         def receive(event):
             msg = event.get("message", {})
@@ -415,7 +425,10 @@ def run(stream, server, body, workspace, emit, session=None):
             if not isinstance(calls, list):
                 raise OllamaError("Некорректный список вызовов инструментов.")
             for call in calls:
-                validate(call, enabled)
+                try:
+                    requests.append(Approval(call, enabled=enabled))
+                except MissingTabId as exc:
+                    requests.append(exc)
             reply["tool_calls"].extend(calls)
             reply["content"] += msg.get("content", "")
             reply["thinking"] += msg.get("thinking", "")
@@ -427,10 +440,13 @@ def run(stream, server, body, workspace, emit, session=None):
         messages.append(reply)
         if reply["content"]:
             emit({"message": {"content": "\n\n"}})
-        for call in reply["tool_calls"]:
+        for call, request in zip(reply["tool_calls"], requests):
             if stream.cancelled.is_set():
                 return
-            request = Approval(call, enabled=enabled)
+            if isinstance(request, MissingTabId):
+                messages.append({"role": "tool", "tool_name": "run_command",
+                                 "content": json.dumps({"error": str(request)})})
+                continue
             ask = needs_confirmation(confirmation, request.name, request.args)
             allowed = not ask or request.ask(emit, stream.cancelled)
             if stream.cancelled.is_set():

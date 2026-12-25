@@ -30,7 +30,8 @@ class Handler(BaseHTTPRequestHandler):
                              else b'{"capabilities":["completion"]}')
             return
         self.server.body = body
-        self.wfile.write(self.server.reply)
+        reply = self.server.reply
+        self.wfile.write(reply(body) if callable(reply) else reply)
 
 
 class TestTransport(unittest.TestCase):
@@ -255,39 +256,52 @@ class TestTransport(unittest.TestCase):
         self.assertIn("run_command", window.workspace.enabled)
         self.assertNotIn("read_file", window.workspace.enabled)
         menu.popdown()
-        self.httpd.reply = (
-            b'{"message":{"tool_calls":[{"function":{"name":"run_command",'
-            b'"arguments":{"command":"cat result.txt"}}}]},"done":true}\n'
-        )
+        def terminal_reply(body):
+            last = body["messages"][-1]
+            if last["role"] == "tool":
+                tab = json.loads(last["content"])
+                tool = {"name": "run_command", "arguments": {"command": "cat result.txt", **tab}}
+            else:
+                tool = {"name": "terminal_tab", "arguments": {"action": "new"}}
+            return json.dumps({"message": {"tool_calls": [{"function": tool}]}, "done": True}).encode() + b"\n"
+
+        self.httpd.reply = terminal_reply
         window.composer.insert("Прочитай через Bash")
         window.send()
         job = window.jobs[ident]
         wait_until(lambda: job.pending)
         self.assertNotIn("read_file", [t["function"]["name"] for t in self.httpd.body["tools"]])
         self.assertFalse(window.pane.get_show_sidebar())
+        tab_id = job.pending.args["tab_id"]
+        agent_terminal = next(p.get_child() for p in window.terminals.pages() if p.get_child().tab)
+        self.assertEqual(agent_terminal.tab.id, tab_id)
+        # Viewing another page during approval cannot change the approved target.
+        window.toggle_terminal()
+        window.terminals.view.set_selected_page(agent_terminal.page)
+        window.terminals.view.set_selected_page(terminal.page)
         self.httpd.reply = b'{"message":{"content":"OK"},"done":true}\n'
         window.messages.get_last_child().get_last_child().get_last_child().emit("clicked")
         wait_until(lambda: not window.busy)
         result = json.loads(self.httpd.body["messages"][-1]["content"])
-        tab_id = result["tab_id"]
         self.assertEqual(result, {"output": "approved", "exit_code": 0, "running": False, "tab_id": tab_id})
         self.assertNotIn("local only", str(self.httpd.body))
         self.assertTrue(window.pane.get_show_sidebar())
-        agent_terminal = window.terminal
-        self.assertIsNot(terminal, agent_terminal)
-        self.assertEqual(agent_terminal.tab.id, tab_id)
+        self.assertIs(window.terminal, terminal)
         self.assertIn(f"[Агент · {window.workspace.name}] $ cat result.txt\napproved", agent_terminal.output.get_text())
         self.assertNotIn("local only", agent_terminal.output.get_text())
-        window.terminals.view.set_selected_page(terminal.page)
+        self.assertNotIn("approved", terminal.output.get_text())
         self.assertIn("local only", terminal.output.get_text())
         self.assertEqual(terminal.entry.get_text(), "draft")
         self.assertFalse(terminal.running)
-        # A running command keeps streaming while the agent switches tabs.
+        # A hidden panel still opens on the command's own tab.
         session = job.session
         cancelled = threading.Event()
-        running = session.run({"command": "echo partial; sleep 30"}, cancelled)
+        window.toggle_terminal()
+        running = session.run({"command": "echo partial; sleep 30", "tab_id": tab_id}, cancelled)
         self.assertEqual(running["tab_id"], tab_id)
         wait_until(lambda: "partial" in agent_terminal.output.get_text())
+        self.assertTrue(window.pane.get_show_sidebar())
+        self.assertIs(window.terminal, agent_terminal)
         self.assertTrue(agent_terminal.page.get_loading())
         window.terminals.view.set_selected_page(terminal.page)
         terminal.entry.set_text("printf concurrent")
@@ -295,18 +309,25 @@ class TestTransport(unittest.TestCase):
         wait_until(lambda: terminal.cancel is None)
         self.assertIn("$ printf concurrent\nconcurrent", terminal.output.get_text())
         self.assertNotIn("partial", terminal.output.get_text())
+        window.terminals.view.set_selected_page(agent_terminal.page)
         opened = session.control({"action": "new"}, cancelled)
-        wait_until(lambda: window.terminal.tab and window.terminal.tab.id == opened["tab_id"])
-        self.assertEqual(window.terminal.output.get_text(), "")
-        other = session.run({"command": "echo another"}, cancelled)
+        wait_until(lambda: len(window.terminals.pages()) == 3)
+        self.assertIs(window.terminal, agent_terminal)
+        extra = next(p.get_child() for p in window.terminals.pages()
+                     if p.get_child().tab and p.get_child().tab.id == opened["tab_id"])
+        self.assertEqual(extra.output.get_text(), "")
+        other = session.run({"command": "echo another", **opened}, cancelled)
         self.assertEqual(other["tab_id"], opened["tab_id"])
-        wait_until(lambda: window.terminal.tab and window.terminal.tab.id == other["tab_id"])
-        extra = window.terminal
+        wait_until(lambda: "$ echo another\nanother" in extra.output.get_text())
+        self.assertIs(window.terminal, agent_terminal)
+        self.assertTrue(agent_terminal.page.get_loading())
+        self.assertNotIn("another", agent_terminal.output.get_text())
         self.assertNotIn("partial", extra.output.get_text())
-        session.control({"action": "select", "tab_id": tab_id}, cancelled)
-        wait_until(lambda: window.terminal is agent_terminal)
+        window.terminals.view.set_selected_page(extra.page)
         snapshot = session.control({"action": "read", "tab_id": tab_id}, cancelled)
         self.assertEqual(snapshot["output"], "partial\n")
+        wait_until(lambda: window.terminal is extra)
+        window.terminals.view.set_selected_page(agent_terminal.page)
         agent_terminal.action.emit("clicked")
         wait_until(lambda: not agent_terminal.running)
         self.assertIn("Остановлено", agent_terminal.output.get_text())
@@ -320,7 +341,8 @@ class TestTransport(unittest.TestCase):
         window.terminals.view.close_page(manual.page)
         window.terminals.view.set_selected_page(terminal.page)
         saved = window.store.load(ident)["messages"][-1]
-        self.assertEqual(saved["actions"][0]["status"], "Выполнено")
+        self.assertEqual([entry["tab_id"] for entry in saved["actions"]], [tab_id, tab_id])
+        self.assertEqual(saved["actions"][-1]["status"], "Выполнено")
         self.assertNotIn("approved", str(saved))
         self.httpd.reply = (
             b'{"message":{"tool_calls":[{"function":{"name":"edit_file","arguments":'

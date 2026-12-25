@@ -58,15 +58,17 @@ class TestAgent(unittest.TestCase):
     def test_workspace_instructions_and_command_stream(self):
         workspace = agent.Workspace(self.root, enabled={"run_command"}, confirmation="never")
         command = "printf start; printf error >&2"
-        func = {"function": {"name": "run_command", "arguments": {"command": command}}}
-        stream = FakeStream([{"tool_calls": [func]}], [{"content": "Done"}])
         events = []
-        agent.run(stream, "", self.body, workspace, events.append)
+        session = agent.Session(workspace, events.append)
+        tab = session.control({"action": "new"}, threading.Event())
+        func = {"function": {"name": "run_command", "arguments": {"command": command, **tab}}}
+        stream = FakeStream([{"tool_calls": [func]}], [{"content": "Done"}])
+        agent.run(stream, "", self.body, workspace, events.append, session)
         for request in stream.requests:
             system = request["messages"][0]["content"]
             self.assertIn('"project"', system)
             self.assertNotIn(str(self.root), system)
-        commands = [event for event in events if isinstance(event, agent.CommandEvent)]
+        commands = [event for event in events if isinstance(event, agent.CommandEvent) and not event.created]
         self.assertEqual(commands[0].command, command)
         self.assertTrue(any(event.output and not event.done for event in commands))
         self.assertTrue(commands[-1].done)
@@ -133,30 +135,31 @@ class TestAgent(unittest.TestCase):
             agent.run(stream, "", self.body, workspace, events.append, session)
             return json.loads(stream.requests[-1]["messages"][-1]["content"])
 
-        first = turn("run_command", command="trap 'echo interrupted; exit 42' INT; echo ready; sleep 30")
+        ident = turn("terminal_tab", action="new")["tab_id"]
+        first = turn("run_command", command="trap 'echo interrupted; exit 42' INT; echo ready; sleep 30",
+                     tab_id=ident)
         self.assertTrue(first["running"])
-        ident = first["tab_id"]
+        self.assertEqual(first["tab_id"], ident)
         self.assertIn("error", turn("run_command", command="touch wrong"))
         empty = turn("terminal_tab", action="new")
-        second = turn("run_command", command="echo second")
+        second = turn("run_command", command="echo second", **empty)
         self.assertEqual(empty, {"tab_id": second["tab_id"]})
         self.assertNotEqual(second["tab_id"], ident)
         self.assertEqual(second["output"], "second\n")
         third = turn("terminal_tab", action="new")
         listing = turn("terminal_tab", action="list")
-        self.assertEqual(listing["selected"], third["tab_id"])
+        self.assertNotIn("selected", listing)
         self.assertEqual(len(listing["tabs"]), 3)
-        selected = turn("terminal_tab", action="select", tab_id=second["tab_id"])
-        self.assertEqual(selected, empty)
-        self.assertEqual(turn("run_command", command="echo reused")["tab_id"], second["tab_id"])
+        self.assertEqual(turn("run_command", command="echo reused", **empty)["tab_id"], second["tab_id"])
+        self.assertNotIn("output", turn("terminal_tab", action="read", **third))
         self.assertIn("error", turn("run_command", command="touch wrong", tab_id=ident))
         self.assertFalse((self.root / "wrong").exists())
         snapshot = turn("terminal_tab", action="read", tab_id=ident)
         self.assertEqual(snapshot["output"], "ready\n")
         self.assertTrue(snapshot["running"])
-        self.assertTrue(any(isinstance(e, agent.CommandEvent) and e.select and e.tab.id == ident for e in events))
         other = agent.Session(workspace, events.append)
         self.assertIn("error", other.control({"action": "read", "tab_id": ident}, threading.Event()))
+        self.assertIn("error", other.run({"command": "touch wrong", **empty}, threading.Event()))
         stopped = turn("terminal_tab", action="send_keys", tab_id=ident, keys="Ctrl+C")
         self.assertFalse(stopped["running"])
         self.assertEqual(stopped["output"], "ready\ninterrupted\n")
@@ -166,10 +169,56 @@ class TestAgent(unittest.TestCase):
         self.assertEqual(turn("run_command", command="echo reused", tab_id=ident)["output"], "reused\n")
         session.close(session.tabs[ident])
         self.assertIn("error", turn("terminal_tab", action="read", tab_id=ident))
+        self.assertIn("error", turn("run_command", command="touch wrong", tab_id=ident))
+        self.assertFalse((self.root / "wrong").exists())
+
+    def test_missing_tab_never_defaults_to_an_idle_tab(self):
+        workspace = agent.Workspace(self.root, enabled={"run_command"})
+        events = []
+        session = agent.Session(workspace, events.append)
+        cancel = threading.Event()
+        tab = session.control({"action": "new"}, cancel)
+        self.assertIn("error", session.run({"command": "touch wrong"}, cancel))
+        missing = {"function": {"name": "run_command", "arguments": {"command": "touch wrong"}}}
+        valid = {"function": {"name": "run_command", "arguments": {"command": "echo right", **tab}}}
+        stream = FakeStream([{"tool_calls": [missing]}], [{"tool_calls": [valid]}], [{"content": "Done"}])
+
+        def emit(event):
+            events.append(event)
+            if isinstance(event, agent.Approval):
+                event.decide(True)
+
+        agent.run(stream, "", self.body, workspace, emit, session)
+        self.assertIn("tab_id", agent.COMMAND_SCHEMA["function"]["parameters"]["required"])
+        self.assertIn("tab_id", json.loads(stream.requests[1]["messages"][-1]["content"])["error"])
+        self.assertEqual([e.args for e in events if isinstance(e, agent.Approval)], [valid["function"]["arguments"]])
+        self.assertEqual(json.loads(stream.requests[2]["messages"][-1]["content"])["output"], "right\n")
+        self.assertEqual(list(session.tabs), [tab["tab_id"]])
+        self.assertFalse((self.root / "wrong").exists())
+
+    def test_tab_closed_during_approval_never_redirects_command(self):
+        workspace = agent.Workspace(self.root, enabled={"run_command"})
+        session = agent.Session(workspace, lambda _: None)
+        cancel = threading.Event()
+        target = session.control({"action": "new"}, cancel)
+        other = session.control({"action": "new"}, cancel)
+        run = {"function": {"name": "run_command", "arguments": {"command": "touch wrong", **target}}}
+        stream = FakeStream([{"tool_calls": [run]}], [{"content": "Done"}])
+
+        def emit(event):
+            if isinstance(event, agent.Approval):
+                session.close(session.tabs[target["tab_id"]])
+                event.decide(True)
+
+        agent.run(stream, "", self.body, workspace, emit, session)
+        self.assertIn("error", json.loads(stream.requests[-1]["messages"][-1]["content"]))
+        self.assertFalse((self.root / "wrong").exists())
+        self.assertEqual(list(session.tabs), [other["tab_id"]])
+        self.assertEqual(session.tabs[other["tab_id"]].result, {})
 
     def test_terminal_permissions_and_validation(self):
         for args in [{"action": "read"}, {"action": "stop", "tab_id": 1},
-                     {"action": "select", "tab_id": True}, {"action": "send_keys", "tab_id": 1},
+                     {"action": "select", "tab_id": 1}, {"action": "send_keys", "tab_id": 1},
                      {"action": "send_keys", "keys": "Ctrl+C"}, {"action": "select"},
                      {"action": "send_keys", "tab_id": 1, "keys": "echo malicious"},
                      {"action": "new", "command": "ls"}, {"action": "new", "tab_id": 1},
@@ -177,7 +226,8 @@ class TestAgent(unittest.TestCase):
                      {"action": "read", "tab_id": 1, "wait_seconds": 31}]:
             with self.assertRaises(ollama.OllamaError):
                 agent.validate({"function": {"name": "terminal_tab", "arguments": args}}, agent.ALL_TOOLS)
-        for args in [{"new_tab": True}, {"background": True}, {"tab_id": 0}]:
+        for args in [{}, {"tab_id": True}, {"tab_id": "1"}, {"tab_id": None}, {"tab_id": 0},
+                     {"tab_id": 1, "new_tab": True}, {"tab_id": 1, "background": True}]:
             with self.assertRaises(ollama.OllamaError):
                 agent.validate({"function": {"name": "run_command", "arguments": {"command": "ls", **args}}},
                                agent.ALL_TOOLS)
@@ -187,10 +237,9 @@ class TestAgent(unittest.TestCase):
         for mode in ("always", "commands", "files"):
             self.assertTrue(agent.needs_confirmation(mode, "terminal_tab", {"action": "send_keys"}))
             self.assertFalse(agent.needs_confirmation(mode, "terminal_tab", {"action": "new"}))
-            self.assertFalse(agent.needs_confirmation(mode, "terminal_tab", {"action": "select"}))
         workspace = agent.Workspace(self.root, enabled={"run_command"})
         session = agent.Session(workspace, lambda event: self.fail("Denied commands cannot open a tab"))
-        start = {"function": {"name": "run_command", "arguments": {"command": "ls"}}}
+        start = {"function": {"name": "run_command", "arguments": {"command": "ls", "tab_id": 1}}}
         stream = FakeStream([{"tool_calls": [func, start]}], [{"content": "Done"}])
         agent.run(stream, "", self.body, workspace,
                   lambda e: e.decide(False) if isinstance(e, agent.Approval) else None, session)
@@ -201,8 +250,7 @@ class TestAgent(unittest.TestCase):
         events = []
         session = agent.Session(workspace, events.append)
         new = {"function": {"name": "terminal_tab", "arguments": {"action": "new"}}}
-        run = {"function": {"name": "run_command", "arguments": {"command": "touch denied"}}}
-        stream = FakeStream([{"tool_calls": [new, run]}], [{"content": "Done"}])
+        stream = FakeStream([{"tool_calls": [new]}], [{"content": "Done"}])
 
         def emit(event):
             events.append(event)
@@ -210,17 +258,21 @@ class TestAgent(unittest.TestCase):
                 event.decide(False)
 
         agent.run(stream, "", self.body, workspace, emit, session)
+        tab = json.loads(stream.requests[-1]["messages"][-1]["content"])
+        run = {"function": {"name": "run_command", "arguments": {"command": "touch denied", **tab}}}
+        agent.run(FakeStream([{"tool_calls": [run]}], [{"content": "Done"}]), "", self.body, workspace, emit, session)
         self.assertEqual([e.name for e in events if isinstance(e, agent.Approval)], ["run_command"])
         self.assertEqual(len(session.tabs), 1)
         self.assertFalse((self.root / "denied").exists())
-        self.assertTrue(session.tabs[session.selected].done.is_set())
-        self.assertTrue(any(isinstance(e, agent.CommandEvent) and e.select for e in events))
+        self.assertTrue(session.tabs[tab["tab_id"]].done.is_set())
+        self.assertTrue(any(isinstance(e, agent.CommandEvent) and e.created for e in events))
 
     def test_ctrl_c_does_not_force_kill_or_interrupt_manual_input(self):
         session = agent.Session(self.workspace, lambda _: None)
         self.addCleanup(session.cancel)
         cancelled = threading.Event()
-        result = session.run({"command": "trap '' INT; echo ready; sleep 30"}, cancelled)
+        target = session.control({"action": "new"}, cancelled)
+        result = session.run({"command": "trap '' INT; echo ready; sleep 30", **target}, cancelled)
         tab = session.tabs[result["tab_id"]]
         keys = {"action": "send_keys", "keys": "Ctrl+C", "tab_id": tab.id}
         self.assertTrue(session.control(keys, cancelled)["running"])
@@ -229,15 +281,15 @@ class TestAgent(unittest.TestCase):
         self.assertTrue(tab.done.wait(2))
         tab.manual = True
         self.assertIn("error", session.control(keys, cancelled))
-        self.assertIn("error", session.run({"command": "echo wrong"}, cancelled))
+        self.assertIn("error", session.run({"command": "echo wrong", **target}, cancelled))
 
     def test_stop_one_turn_and_close_session(self):
         session = agent.Session(self.workspace, lambda _: None)
         self.addCleanup(session.cancel)
         old, new = threading.Event(), threading.Event()
-        args = {"command": "sleep 30"}
+        args = {"command": "sleep 30", **session.control({"action": "new"}, old)}
         one = session.tabs[session.run(args, old)["tab_id"]]
-        session.control({"action": "new"}, new)
+        args.update(session.control({"action": "new"}, new))
         two = session.tabs[session.run(args, new)["tab_id"]]
         session.cancel(new)
         self.assertTrue(two.done.wait(2))
@@ -259,13 +311,13 @@ class TestAgent(unittest.TestCase):
         self.assertFalse((self.root / "cancelled").exists())
 
     def test_command_opt_in_and_validation(self):
-        func = {"function": {"name": "run_command", "arguments": {"command": "ls"}}}
+        func = {"function": {"name": "run_command", "arguments": {"command": "ls", "tab_id": 1}}}
         with self.assertRaises(ollama.OllamaError):
             agent.run(FakeStream([{"tool_calls": [func]}]), "", self.body, self.workspace,
                       lambda _: self.fail("Commands disabled"))
         for args in [{}, {"command": "ls", "path": "."}, {"command": "\u202e"},
                      {"command": "\x00"}, {"command": "x"*8193}, {"command": 1}]:
-            func["function"]["arguments"] = args
+            func["function"]["arguments"] = {"tab_id": 1, **args}
             with self.subTest(args=args), self.assertRaises(ollama.OllamaError):
                 agent.validate(func, agent.ALL_TOOLS)
 
@@ -274,9 +326,6 @@ class TestAgent(unittest.TestCase):
         (self.root / "note").write_text("private output")
         for execute in (False, True):
             path = f"result-{execute}"
-            args = {"command": f"touch {path}; cat note"}
-            func = {"function": {"name": "run_command", "arguments": args}}
-            stream = FakeStream([{"tool_calls": [func]}], [{"content": "Done"}])
             approvals, reports, commands = [], [], []
 
             def emit(event):
@@ -286,10 +335,14 @@ class TestAgent(unittest.TestCase):
                     event.decide(execute)
                 elif isinstance(event, agent.Report):
                     reports.append(event.entry)
-                elif isinstance(event, agent.CommandEvent):
+                elif isinstance(event, agent.CommandEvent) and not event.created:
                     commands.append(event)
 
-            agent.run(stream, "", self.body, workspace, emit)
+            session = agent.Session(workspace, emit)
+            args = {"command": f"touch {path}; cat note", **session.control({"action": "new"}, threading.Event())}
+            func = {"function": {"name": "run_command", "arguments": args}}
+            stream = FakeStream([{"tool_calls": [func]}], [{"content": "Done"}])
+            agent.run(stream, "", self.body, workspace, emit, session)
             self.assertEqual(stream.requests[0]["tools"], [agent.COMMAND_SCHEMA, agent.TAB_SCHEMA])
             self.assertEqual(len(approvals), 1)
             self.assertEqual(bool(commands), execute)
@@ -333,7 +386,9 @@ class TestAgent(unittest.TestCase):
                     if isinstance(event, agent.Report):
                         reports.append(event.entry)
 
-                agent.run(stream, "", self.body, workspace, emit)
+                session = agent.Session(workspace, emit)
+                calls[5]["function"]["arguments"].update(session.control({"action": "new"}, stream.cancelled))
+                agent.run(stream, "", self.body, workspace, emit, session)
                 self.assertEqual(approvals, [calls[i]["function"]["name"] for i in expected])
                 self.assertEqual(len(reports), len(calls))
                 self.assertEqual(json.loads(stream.requests[-1]["messages"][-2]["content"])["output"], "three")
@@ -346,7 +401,7 @@ class TestAgent(unittest.TestCase):
         self.assertTrue(agent.needs_confirmation("unknown", "read_file", {}))
         workspace = agent.Workspace(self.root, enabled=agent.ALL_TOOLS, confirmation="files")
         stream = FakeStream([{"tool_calls": [{"function": {"name": "run_command",
-                                                           "arguments": {"command": "touch file"}}}]}],
+                                                           "arguments": {"command": "touch file", "tab_id": 1}}}]}],
                             [{"content": "Done"}])
         agent.run(stream, "", self.body, workspace,
                   lambda e: e.decide(False) if isinstance(e, agent.Approval) else None)

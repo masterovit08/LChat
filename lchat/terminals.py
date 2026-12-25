@@ -9,12 +9,12 @@ from .i18n import tr
 
 
 class CommandEvent:
-    def __init__(self, tab, *, command=None, output="", done=False, select=False):
+    def __init__(self, tab, *, command=None, output="", done=False, created=False):
         self.tab = tab
         self.command = command
         self.output = output
         self.done = done
-        self.select = select
+        self.created = created
 
 
 class Tab:
@@ -69,26 +69,22 @@ class Session:
         self.workspace = workspace
         self.emit = emit
         self.tabs = {}
-        self.selected = None
         self.lock = threading.Lock()
         self.closed = False
 
-    def _new_tab(self):
-        tab = Tab(self)
-        self.tabs[tab.id] = tab
-        return tab
+    def _target(self, args):
+        tab_id = args.get("tab_id")
+        return self.tabs.get(tab_id) if type(tab_id) is int else None
 
     def run(self, args, cancelled, system_path=False):
         with self.lock:
             if self.closed or cancelled.is_set():
                 return {"error": "Cancelled"}
-            tab_id = args.get("tab_id", self.selected)
-            tab = self._new_tab() if tab_id is None else self.tabs.get(tab_id)
+            tab = self._target(args)
             if not tab:
-                return {"error": "Unknown terminal tab"}
+                return {"error": "Use a tab_id returned by terminal_tab(action='new') or action='list'."}
             if tab.manual or not tab.done.is_set():
-                return {"tab_id": tab.id, "error": "Tab busy. Use terminal_tab(action='new') first."}
-            self.selected = tab.id
+                return {"tab_id": tab.id, "error": "Tab busy. Use another idle tab_id or create a new tab."}
             tab.done.clear()
             tab.owner = cancelled
             tab.cancel = threading.Event()
@@ -113,12 +109,18 @@ class Session:
         with self.lock:
             if self.closed or cancelled.is_set():
                 return {"error": "Cancelled"}
+            if action == "new":
+                tab = Tab(self)
+                self.tabs[tab.id] = tab
+                self.emit(CommandEvent(tab, created=True))
+                return {"tab_id": tab.id}
             if action == "list":
-                return {"selected": self.selected,
-                        "tabs": [{"tab_id": t.id, "running": not t.done.is_set(),
+                return {"tabs": [{"tab_id": t.id, "running": not t.done.is_set(),
                                   "available": t.done.is_set() and not t.manual}
                                  for t in self.tabs.values()]}
-            tab = self._new_tab() if action == "new" else self.tabs.get(args["tab_id"])
+            if action not in ("read", "send_keys"):
+                return {"error": "Unsupported terminal action"}
+            tab = self._target(args)
             if not tab:
                 return {"error": "Unknown terminal tab"}
             if action == "send_keys":
@@ -127,18 +129,11 @@ class Session:
                 if tab.manual or tab.done.is_set():
                     return {"tab_id": tab.id, "error": "No agent command running in this tab"}
                 tab.interrupt.set()
-            self.selected = tab.id
-            self.emit(CommandEvent(tab, select=True))
-            if action in ("new", "select"):
-                # Navigation must never disclose output without a separate read.
-                return {"tab_id": tab.id}
         return tab.wait(1 if action == "send_keys" else args.get("wait_seconds", 0), cancelled)
 
     def close(self, tab):
         with self.lock:
             self.tabs.pop(tab.id, None)
-            if self.selected == tab.id:
-                self.selected = None
             tab.cancel.set()
 
     def cancel(self, owner=None):

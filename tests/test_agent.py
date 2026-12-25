@@ -554,9 +554,77 @@ class TestAgent(unittest.TestCase):
         self.assertEqual(len(stream.requests), 12)
         self.assertEqual(sum(m["role"] == "tool" for m in stream.requests[-1]["messages"]), 22)
 
-    def test_invalid_calls(self):
-        for calls in [[call("unknown", ".")], [call("read_file", "x", extra="invalid")],
-                      "not a list"]:
+    def test_malformed_or_unavailable_calls_still_fail(self):
+        for calls in [[call("unknown", ".")], [{}], [{"function": None}], "not a list"]:
             with self.subTest(calls=calls), self.assertRaises(ollama.OllamaError):
                 agent.run(FakeStream([{"tool_calls": calls}]), "", self.body, self.workspace,
                           lambda e: self.fail("No approval expected"))
+
+    def test_invalid_arguments_get_specific_feedback_without_execution(self):
+        workspace = agent.Workspace(self.root, enabled=agent.ALL_TOOLS, confirmation="never")
+        for name, args, expected in [
+                ("read_file", {"path": "private", "extra": True}, "Only these are allowed: path"),
+                ("read_file", "../private", "JSON object"),
+                ("read_file", {"path": "../private"}, "relative path"),
+                ("read_file", {"path": 0}, "path must be a string"),
+                ("create_file", {"path": "private"}, "content"),
+                ("edit_file", {"path": "private", "edits": [{"old": "x", "new": "y"},
+                    {"old": "z", "new": "y", "occurrence": 1, "replace_all": True}]}, "Edit #2"),
+                ("terminal_tab", {"action": "new", "tab_id": 1}, "Only these are allowed: action"),
+                ("terminal_tab", {"action": "stop"}, "send_keys"),
+                ("terminal_tab", {"action": "read", "tab_id": 1, "wait_seconds": 31}, "0 to 30"),
+                ("terminal_tab", {"action": "send_keys", "tab_id": 1, "keys": "private"}, "Ctrl+C"),
+                ("run_command", {"command": "touch private", "tab_id": "1"}, "positive integer"),
+                ("run_command", {"command": "touch private", "tab_id": 1, "background": True}, "command, tab_id"),
+                ("run_command", {"command": ["private"], "tab_id": 1}, "string"),
+                ("run_command", {"command": "private\x00", "tab_id": 1}, "control characters")]:
+            with self.subTest(name=name, args=args):
+                tool = {"function": {"name": name, "arguments": args}}
+                stream = FakeStream([{"tool_calls": [tool]}], [{"content": "Done"}])
+                events = []
+                agent.run(stream, "", self.body, workspace, events.append)
+                reply, result = stream.requests[-1]["messages"][-2:]
+                self.assertIsInstance(reply["tool_calls"][0]["function"]["arguments"], dict)
+                self.assertEqual((result["role"], result["tool_name"]), ("tool", name))
+                feedback = json.loads(result["content"])
+                self.assertEqual(feedback["code"], "invalid_arguments")
+                self.assertIn(expected, feedback["error"])
+                self.assertNotIn("private", feedback["error"])
+                self.assertFalse(any(isinstance(e, (agent.CommandEvent, agent.Approval)) for e in events))
+                report, = [e.entry for e in events if isinstance(e, agent.Report)]
+                self.assertEqual(report["name"], name)
+                self.assertIn("reason", report)
+                self.assertNotIn("private", str(report))
+                self.assertFalse((self.root / "private").exists())
+
+    def test_mixed_calls_and_correction_still_require_approval(self):
+        bad = call("create_file", "private", content="secret", overwrite=True)
+        good = call("list_directory", ".")
+        corrected = call("create_file", "private", content="secret")
+        stream = FakeStream([{"tool_calls": [bad]}, {"tool_calls": [good]}],
+                            [{"tool_calls": [corrected]}], [{"content": "Done"}])
+        approvals = []
+
+        def emit(event):
+            if isinstance(event, agent.Approval):
+                approvals.append(event.name)
+                event.decide(event.name == "list_directory")
+
+        agent.run(stream, "", self.body, self.workspace, emit)
+        self.assertEqual(approvals, ["list_directory", "create_file"])
+        first, second = stream.requests[1]["messages"][-2:]
+        self.assertEqual(json.loads(first["content"])["code"], "invalid_arguments")
+        self.assertEqual(json.loads(second["content"])["entries"], [])
+        self.assertIn("denied", json.loads(stream.requests[2]["messages"][-1]["content"])["error"])
+        self.assertFalse((self.root / "private").exists())
+
+    def test_consecutive_invalid_rounds_are_bounded_and_cancellable(self):
+        bad = [{"tool_calls": [call("read_file", "x", extra=True)]}]
+        stream = FakeStream(bad, bad, bad)
+        with self.assertRaisesRegex(ollama.OllamaError, "три раза"):
+            agent.run(stream, "", self.body, self.workspace, lambda _: None)
+        self.assertEqual(len(stream.requests), 3)
+        stream = FakeStream(bad)
+        agent.run(stream, "", self.body, self.workspace,
+                  lambda e: stream.cancelled.set() if isinstance(e, agent.Report) else None)
+        self.assertEqual(len(stream.requests), 1)

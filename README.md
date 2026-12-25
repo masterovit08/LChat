@@ -61,7 +61,9 @@ LChat supports HTTP, HTTPS and reverse proxy paths. It does not support password
 1. Choose a model that supports tools. The **Agent** button beside the paperclip becomes available when Ollama reports the `tools` capability through `/api/tags` or `/api/show`.
 2. Open **Agent** and check the [tools](docs/tools.png) you want to enable. On the first selection, choose a workspace folder. If you start with **Choose folder…**, LChat enables listing, reading, creating and editing by default. File deletion and Bash commands require separate opt-in.
 3. Try a request such as “Read `notes.txt` and save a short summary in `summary.md`.”
-4. Review the [proposed action](docs/agent.png) and click **Allow** or **Deny**. The model receives the result and may request another action. There is no fixed action limit. Press `Esc` to stop the request. Completed changes remain on disk.
+4. Review the [proposed action](docs/agent.png) and click **Allow** or **Deny**. The model receives the result and may request another action. Press `Esc` to stop the request. Completed changes remain on disk.
+
+If the model sends invalid arguments to an enabled tool, LChat skips that call and tells the model how to correct it. The chat log shows the tool name and reason, such as `run_command — Error: tab_id must be a positive integer without quotes.` The error entry omits argument values. A corrected call goes through the usual checks and approvals. LChat stops after three consecutive responses containing only invalid calls. Valid actions have no fixed count limit.
 
 ### Approvals
 

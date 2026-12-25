@@ -229,6 +229,30 @@ EN = {
     "Модель запросила недоступный инструмент.": "The model requested an unavailable tool.",
     "Для запуска Bash нужна только команда.": "Bash expects only a command.",
     "Некорректные параметры инструмента.": "Invalid tool arguments.",
+    "Поле arguments должно быть объектом JSON.": "The arguments field must be a JSON object.",
+    "Параметр command должен быть строкой с командой Bash.": "command must be a string containing a Bash command.",
+    "Укажите path: от 1 до 1024 печатных символов.": "Provide a path of 1 to 1024 printable characters.",
+    "Параметр path должен указывать на файл.": "path must point to a file.",
+    "Отсутствуют обязательные параметры: {}.": "Missing required arguments: {}.",
+    "Есть лишние параметры. Допустимы только: {}.": "Unexpected arguments. Only these are allowed: {}.",
+    "Не указан tab_id. Получите номер вкладки через terminal_tab (new или list).":
+        "Missing tab_id. Get a tab ID from terminal_tab (new or list).",
+    "tab_id должен быть целым числом от 1 без кавычек.": "tab_id must be a positive integer without quotes.",
+    "Укажите action: new, list, read или send_keys.": "Set action to new, list, read or send_keys.",
+    "wait_seconds должен быть целым числом от 0 до 30.": "wait_seconds must be an integer from 0 to 30.",
+    "Для keys поддерживается только строка «Ctrl+C».": "The only supported keys value is the string \"Ctrl+C\".",
+    "Параметр {} должен быть строкой без NUL.": "{} must be a string without NUL characters.",
+    "Параметр {} превышает лимит 64 КиБ.": "{} exceeds the 64 KiB limit.",
+    "Правка №{}: нужны строки old и new без NUL. old не может быть пустой.":
+        "Edit #{}: old and new must be strings without NUL characters. old must be nonempty.",
+    "Правка №{}: допустимы только old, new, occurrence и replace_all.":
+        "Edit #{}: only old, new, occurrence and replace_all are allowed.",
+    "Правка №{}: occurrence должен быть целым числом от 1.": "Edit #{}: occurrence must be a positive integer.",
+    "Правка №{}: replace_all должен быть true или false.": "Edit #{}: replace_all must be true or false.",
+    "Правка №{}: выберите occurrence или replace_all: true.":
+        "Edit #{}: choose either occurrence or replace_all: true.",
+    "Модель три раза подряд прислала только вызовы с ошибками в параметрах.":
+        "The model sent only invalid tool arguments in three consecutive rounds.",
     "Слишком большой запрос инструмента.": "Tool request too large.",
     "Недопустимый путь. Укажите относительный путь внутри рабочей папки без «..».":
         "Invalid path. Use a relative path inside the workspace without “..” components.",

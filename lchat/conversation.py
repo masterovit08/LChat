@@ -340,13 +340,17 @@ class Answer(Gtk.Box):
         if message.get("actions"):
             actions = column(6, css_classes=["tool-log"])
             for entry in message["actions"]:
-                if entry["name"] in agent.SHELL_TOOLS:
+                status = action_status(entry["status"])
+                if "reason" in entry:
+                    title = entry["name"]
+                    status = tr("Ошибка: ") + tr(entry["reason"]).format(*entry["details"])
+                elif entry["name"] in agent.SHELL_TOOLS:
                     title = tr(TAB_ACTIONS[entry["action"]]) if "action" in entry else tr("Команда Bash")
                     if entry.get("tab_id"):
                         title += f" · #{entry['tab_id']}"
                 else:
                     title = f"{tr(agent.TOOLS[entry['name']][0])} · {entry['path']}"
-                actions.append(label(f"{title} — {action_status(entry['status'])}", "caption",
+                actions.append(label(f"{title} — {status}", "caption",
                                      wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True))
             self.append(actions)
         self.thinking = label("", "dim-label", wrap=True, selectable=True, margin_top=8,

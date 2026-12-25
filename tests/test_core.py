@@ -256,13 +256,17 @@ class TestTransport(unittest.TestCase):
         self.assertIn("run_command", window.workspace.enabled)
         self.assertNotIn("read_file", window.workspace.enabled)
         menu.popdown()
+
         def terminal_reply(body):
             last = body["messages"][-1]
-            if last["role"] == "tool":
-                tab = json.loads(last["content"])
-                tool = {"name": "run_command", "arguments": {"command": "cat result.txt", **tab}}
-            else:
+            if last["role"] != "tool":
                 tool = {"name": "terminal_tab", "arguments": {"action": "new"}}
+            elif last["tool_name"] == "terminal_tab":
+                number = json.loads(last["content"])["tab_id"]
+                tool = {"name": "run_command", "arguments": {"command": "echo hidden-value", "tab_id": str(number)}}
+            else:
+                tab = json.loads(body["messages"][-3]["content"])
+                tool = {"name": "run_command", "arguments": {"command": "cat result.txt", **tab}}
             return json.dumps({"message": {"tool_calls": [{"function": tool}]}, "done": True}).encode() + b"\n"
 
         self.httpd.reply = terminal_reply
@@ -270,6 +274,10 @@ class TestTransport(unittest.TestCase):
         window.send()
         job = window.jobs[ident]
         wait_until(lambda: job.pending)
+        feedback = json.loads(self.httpd.body["messages"][-1]["content"])
+        self.assertEqual(feedback["code"], "invalid_arguments")
+        self.assertIn("tab_id", feedback["error"])
+        self.assertEqual(job.pending.args["command"], "cat result.txt")
         self.assertNotIn("read_file", [t["function"]["name"] for t in self.httpd.body["tools"]])
         self.assertFalse(window.pane.get_show_sidebar())
         tab_id = job.pending.args["tab_id"]
@@ -341,7 +349,10 @@ class TestTransport(unittest.TestCase):
         window.terminals.view.close_page(manual.page)
         window.terminals.view.set_selected_page(terminal.page)
         saved = window.store.load(ident)["messages"][-1]
-        self.assertEqual([entry["tab_id"] for entry in saved["actions"]], [tab_id, tab_id])
+        self.assertEqual([entry.get("tab_id") for entry in saved["actions"]], [tab_id, None, tab_id])
+        self.assertEqual(saved["actions"][1]["name"], "run_command")
+        self.assertNotIn("hidden-value", str(saved))
+        self.assertNotIn("error", saved)
         self.assertEqual(saved["actions"][-1]["status"], "Выполнено")
         self.assertNotIn("approved", str(saved))
         self.httpd.reply = (
@@ -414,8 +425,10 @@ class TestTransport(unittest.TestCase):
             self.assertIs(window.terminal, terminal)
             self.assertEqual(terminal.entry.get_text(), "ls")
             self.assertEqual(window.chat["id"], ident)
+            labels = [w.get_text() for w in widgets(window.messages) if isinstance(w, Gtk.Label)]
+            self.assertIn("run_command — " + ("Error: tab_id must be a positive integer without quotes." if index
+                          else "Ошибка: tab_id должен быть целым числом от 1 без кавычек."), labels)
             if index == 1:
-                labels = [w.get_text() for w in widgets(window.messages) if isinstance(w, Gtk.Label)]
                 self.assertIn("12 tokens  ·  7.5 tokens/s", labels)
                 self.assertIn(f"Bash command · #{tab_id} — Completed", labels)
                 menu_labels = [w.get_text() for w in widgets(window.composer.agent_menu) if isinstance(w, Gtk.Label)]

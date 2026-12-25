@@ -1,0 +1,74 @@
+import json
+import sqlite3
+import time
+from pathlib import Path
+
+from .ollama import DEFAULT_SERVER
+
+
+class Store:
+    def __init__(self, directory):
+        path = Path(directory)
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.db = sqlite3.connect(path / "lchat.db")
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS chats (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, server TEXT, title TEXT,
+                model TEXT, updated REAL, messages TEXT
+            );
+            CREATE INDEX IF NOT EXISTS by_server ON chats(server, updated);
+            CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+        """)
+        self.settings = dict(server=DEFAULT_SERVER, models={}, temperature=0.7,
+                             system="", context=0, theme=0, accent="purple")
+        for row in self.db.execute("SELECT * FROM settings"):
+            self.settings[row["key"]] = json.loads(row["value"])
+
+    def preferences(self, **kwargs):
+        with self.db:
+            self.db.executemany("INSERT OR REPLACE INTO settings VALUES (?, ?)",
+                                [(k, json.dumps(v)) for k, v in kwargs.items()])
+        self.settings.update(kwargs)
+
+    def select(self, server, model):
+        self.preferences(server=server, models={**self.settings["models"], server: model})
+
+    def history(self, server):
+        return self.db.execute(
+            "SELECT id, title, model, updated FROM chats WHERE server=? ORDER BY updated DESC",
+            (server,),
+        ).fetchall()
+
+    def load(self, chat_id):
+        row = dict(self.db.execute("SELECT * FROM chats WHERE id=?", (chat_id,)).fetchone())
+        row["messages"] = json.loads(row["messages"])
+        return row
+
+    def save(self, chat):
+        with self.db:
+            values = (chat["server"], chat["title"], chat["model"], time.time(),
+                      json.dumps(chat["messages"], ensure_ascii=False))
+            if chat.get("id") is None:
+                chat["id"] = self.db.execute(
+                    "INSERT INTO chats VALUES (NULL,?,?,?,?,?)", values
+                ).lastrowid
+            else:
+                self.db.execute(
+                    "UPDATE chats SET server=?,title=?,model=?,updated=?,messages=? WHERE id=?",
+                    (*values, chat["id"]),
+                )
+
+    def delete(self, chat_id):
+        with self.db:
+            self.db.execute("DELETE FROM chats WHERE id=?", (chat_id,))
+
+
+def export_markdown(chat):
+    lines = ["# " + chat["title"]]
+    for msg in chat["messages"]:
+        lines.append("## " + (msg.get("model") or "Вы"))
+        lines.append(msg["content"])
+        for file in msg.get("files", []):
+            lines.append("Вложение: " + file["name"])
+    return "\n\n".join(lines) + "\n"

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="260" height="150" viewBox="0 0 260 150">
+  <defs>
+    <linearGradient id="back" x2="1" y2=".6">
+      <stop stop-color="#acc8ff"/><stop offset="1" stop-color="#71d5ed"/>
+    </linearGradient>
+    <linearGradient id="face" x1=".2" y1="0" x2=".78" y2="1">
+      <stop stop-color="#af93ff"/><stop offset=".5" stop-color="#8160fa"/><stop offset="1" stop-color="#5743e3"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#a587ff" stop-opacity=".23"/><stop offset="1" stop-color="#a587ff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <ellipse cx="130" cy="82" rx="129" ry="68" fill="url(#glow)"/>
+  <g fill="none" stroke="#a993ff" stroke-opacity=".46">
+    <ellipse cx="130" cy="76" rx="113" ry="36" transform="rotate(-16 130 76)"/>
+    <ellipse cx="130" cy="76" rx="112" ry="43" transform="rotate(19 130 76)" stroke-dasharray="3 5"/>
+  </g>
+  <g transform="rotate(9 162 78)">
+    <path fill="#4496ce" d="M126 67 Q126 48 146 48H181Q201 48 201 67V88Q201 100 191 105V119Q191 124 185 121L169 108H146Q126 108 126 88Z"/>
+    <path fill="url(#back)" d="M126 63 Q126 44 146 44H181Q201 44 201 63V84Q201 96 191 101V115Q191 120 185 117L169 104H146Q126 104 126 84Z"/>
+    <path d="M152 68h34m-34 12h26" stroke="#fff" stroke-width="5" stroke-linecap="round" opacity=".92"/>
+  </g>
+  <g transform="rotate(-7 113 76)">
+    <path fill="#4432bb" d="M64 54 Q64 31 88 31 H138 Q162 31 162 54V89Q162 111 138 111H104L83 125Q77 128 77 120V108Q64 102 64 89Z"/>
+    <path fill="url(#face)" d="M64 49 Q64 26 88 26 H138 Q162 26 162 49V84Q162 106 138 106H104L83 120Q77 123 77 115V103Q64 97 64 84Z"/>
+    <path fill="white" d="M109 40Q111 36 113 40C117 57 121 61 138 65Q142 67 138 69C121 73 117 77 113 94Q111 98 109 94C105 77 101 73 84 69Q80 67 84 65C101 61 105 57 109 40Z"/>
+    <path fill="#b9fbff" d="M138 34Q140 44 149 46Q140 48 138 58Q136 48 127 46Q136 44 138 34Z"/>
+  </g>
+  <path fill="#9674ff" d="M210 20Q212 34 225 36Q212 38 210 52Q208 38 195 36Q208 34 210 20ZM48 87Q50 96 58 98Q50 99 48 109Q46 99 38 98Q46 96 48 87Z"/>
+  <circle cx="40" cy="49" r="5" fill="#6ecce8"/><circle cx="223" cy="99" r="4" fill="#ab82f7"/><circle cx="139" cy="129" r="3" fill="#71cbe9"/>
+</svg>

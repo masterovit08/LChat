@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.flatpak-builder/
+.flatpak/
+_build*/
+build/
+dist/
+.cache/
+.buildconfig

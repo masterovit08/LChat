@@ -1,0 +1,316 @@
+import json
+import os
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+from lchat import agent, ollama, shell
+
+
+def call(name, path, **fields):
+    return {"function": {"name": name, "arguments": {"path": path, **fields}}}
+
+
+class FakeStream:
+    def __init__(self, *rounds):
+        self.rounds = iter(rounds)
+        self.cancelled = threading.Event()
+        self.requests = []
+
+    def run(self, server, body, emit):
+        self.requests.append(body)
+        for msg in next(self.rounds):
+            emit({"message": msg})
+        emit({"done": True})
+
+
+class TestAgent(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "project"
+        self.root.mkdir()
+        self.workspace = agent.Workspace(self.root)
+        self.body = {"messages": [{"role": "user", "content": "Help"}]}
+
+    def test_create_list_read_replace(self):
+        run = self.workspace.execute
+        (self.root / "sub").mkdir()
+        create = call("create_file", "sub/file.txt", content="Привет, мир!")
+        run(create)
+        with self.assertRaises(FileExistsError):
+            run(create)
+        self.assertEqual(run(call("list_directory", "."))["entries"], ["sub/"])
+        run(call("replace_text", "sub/file.txt", old="мир", new="друг"))
+        with self.assertRaises(ValueError):
+            run(call("replace_text", "sub/file.txt", old="мир", new="снова"))
+        self.assertEqual(run(call("read_file", "sub/file.txt")), {"content": "Привет, друг!"})
+
+    def test_workspace_label(self):
+        self.assertEqual(self.workspace.display_path(), "project")
+        self.assertEqual(self.workspace.display_path("sub/file.txt"), "project/sub/file.txt")
+        other = self.root / "project"
+        other.mkdir()
+        self.assertNotEqual(self.workspace.key, agent.Workspace(other).key)
+        self.assertEqual(self.workspace.key, agent.Workspace(self.root).key)
+
+    def test_workspace_instructions_and_command_stream(self):
+        workspace = agent.Workspace(self.root, enabled={"run_command"}, confirmation="never")
+        command = "printf start; printf error >&2"
+        func = {"function": {"name": "run_command", "arguments": {"command": command}}}
+        stream = FakeStream([{"tool_calls": [func]}], [{"content": "Done"}])
+        events = []
+        agent.run(stream, "", self.body, workspace, events.append)
+        for request in stream.requests:
+            system = request["messages"][0]["content"]
+            self.assertIn('"project"', system)
+            self.assertNotIn(str(self.root), system)
+        commands = [event for event in events if isinstance(event, agent.CommandEvent)]
+        self.assertEqual(commands[0].command, command)
+        self.assertTrue(any(event.output and not event.done for event in commands))
+        self.assertTrue(commands[-1].done)
+        self.assertEqual(commands[-1].output, "starterror")
+
+    def test_batch_edits_original_offsets(self):
+        path = self.root / "file"
+        path.write_bytes(b"one two two three\r\nold\r\nold\r\n")
+        result = self.workspace.execute(call("edit_file", "file", edits=[
+            {"old": "two", "new": "four", "occurrence": 2},
+            {"old": "one", "new": "two"},
+            {"old": " three", "new": ""},
+            {"old": "old\n", "new": "new\nextra\n", "replace_all": True},
+        ]))
+        self.assertEqual(result["replacements"], 5)
+        self.assertEqual(path.read_bytes(), b"two two four\r\nnew\r\nextra\r\nnew\r\nextra\r\n")
+
+    def test_batch_edits_are_atomic(self):
+        path = self.root / "file"
+        path.write_text("one two two three")
+        for edit in [{"old": "missing", "new": "x"}, {"old": "two", "new": "x"},
+                     {"old": "two", "new": "x", "occurrence": 3},
+                     {"old": "ne t", "new": "x"},
+                     {"old": "two", "new": "x" * 33000, "replace_all": True}]:
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                self.workspace.execute(call("edit_file", "file", edits=[{"old": "one", "new": "1"}, edit]))
+            self.assertEqual(path.read_text(), "one two two three")
+        for edits in [None, [], [None], [{"old": "", "new": "x"}], [{"old": "one"}],
+                      [{"old": "a", "new": "b", "occurrence": True}],
+                      [{"old": "a", "new": "b", "replace_all": True, "occurrence": 1}]]:
+            with self.subTest(edits=edits), self.assertRaises(ollama.OllamaError):
+                agent.validate(call("edit_file", "file", edits=edits))
+
+    def test_shell_working_directory_and_output(self):
+        cmd = "printf 'Привет' > 'мой файл'; cat 'мой файл' | wc -c; printf 'error' >&2; exit 7"
+        result = shell.run(self.workspace, cmd, threading.Event())
+        self.assertEqual((self.root / "мой файл").read_text(), "Привет")
+        self.assertEqual(result["output"].strip(), "12\nerror")
+        self.assertEqual(result["exit_code"], 7)
+        self.root.rename(self.root.with_name("old"))
+        self.root.mkdir()
+        with self.assertRaises(ValueError):
+            shell.run(self.workspace, cmd, threading.Event())
+
+    def test_shell_limits_and_stop(self):
+        cancel = threading.Event()
+        result = shell.run(self.workspace, "sleep 10", cancel, timeout=.1)
+        self.assertIn("время", result["stopped"])
+        result = shell.run(self.workspace, "printf '%070000d' 1", cancel)
+        self.assertEqual(len(result["output"]), shell.OUTPUT_LIMIT)
+        self.assertIn("лимит", result["stopped"])
+        result = shell.run(self.workspace, "echo ok; sleep 10", cancel, lambda _: cancel.set())
+        self.assertEqual(result["stopped"], "Остановлено")
+        self.assertIsNone(shell.run(self.workspace, "touch cancelled", cancel))
+        self.assertFalse((self.root / "cancelled").exists())
+
+    def test_command_opt_in_and_validation(self):
+        func = {"function": {"name": "run_command", "arguments": {"command": "ls"}}}
+        with self.assertRaises(ollama.OllamaError):
+            agent.run(FakeStream([{"tool_calls": [func]}]), "", self.body, self.workspace,
+                      lambda _: self.fail("Commands disabled"))
+        for args in [{}, {"command": "ls", "path": "."}, {"command": "\u202e"},
+                     {"command": "\x00"}, {"command": "x"*8193}, {"command": 1}]:
+            func["function"]["arguments"] = args
+            with self.subTest(args=args), self.assertRaises(ollama.OllamaError):
+                agent.validate(func, agent.ALL_TOOLS)
+
+    def test_command_single_approval(self):
+        workspace = agent.Workspace(self.root, enabled={"run_command"})
+        (self.root / "note").write_text("private output")
+        for execute in (False, True):
+            path = f"result-{execute}"
+            args = {"command": f"touch {path}; cat note"}
+            func = {"function": {"name": "run_command", "arguments": args}}
+            stream = FakeStream([{"tool_calls": [func]}], [{"content": "Done"}])
+            approvals, reports, commands = [], [], []
+
+            def emit(event):
+                if isinstance(event, agent.Approval):
+                    approvals.append(event)
+                    self.assertFalse((self.root / path).exists())
+                    event.decide(execute)
+                elif isinstance(event, agent.Report):
+                    reports.append(event.entry)
+                elif isinstance(event, agent.CommandEvent):
+                    commands.append(event)
+
+            agent.run(stream, "", self.body, workspace, emit)
+            self.assertEqual(stream.requests[0]["tools"], [agent.COMMAND_SCHEMA])
+            self.assertEqual(len(approvals), 1)
+            self.assertEqual(bool(commands), execute)
+            self.assertEqual((self.root / path).exists(), execute)
+            self.assertEqual("private output" in str(stream.requests), execute)
+            self.assertNotIn("private output", str(reports))
+            self.assertNotIn("cat note", str(reports))
+
+    def test_selected_tools_only(self):
+        limited = agent.Workspace(self.root, enabled={"list_directory", "read_file"})
+        write = call("create_file", "x", content="blocked")
+        stream = FakeStream([{"tool_calls": [write]}])
+        with self.assertRaises(ollama.OllamaError):
+            agent.run(stream, "", self.body, limited, lambda _: self.fail("Disabled tool"))
+        self.assertEqual({t["function"]["name"] for t in stream.requests[0]["tools"]}, limited.enabled)
+        with self.assertRaises(ollama.OllamaError):
+            limited.execute(write)
+        self.assertFalse((self.root / "x").exists())
+
+    def test_confirmation_modes(self):
+        calls = [
+            call("list_directory", "."),
+            call("create_file", "text", content="one"),
+            call("read_file", "text"),
+            call("replace_text", "text", old="one", new="two"),
+            call("edit_file", "text", edits=[{"old": "two", "new": "three"}]),
+            {"function": {"name": "run_command", "arguments": {"command": "cat text"}}},
+            call("delete_file", "text"),
+        ]
+        for mode, expected in [("always", list(range(7))), ("files", [1, 3, 4, 6]),
+                               ("commands", [5]), ("never", [])]:
+            with self.subTest(mode=mode):
+                workspace = agent.Workspace(self.root, enabled=agent.ALL_TOOLS, confirmation=mode)
+                stream = FakeStream([{"tool_calls": calls}], [{"content": "Done"}])
+                approvals, reports = [], []
+
+                def emit(event):
+                    if isinstance(event, agent.Approval):
+                        approvals.append(event.name)
+                        event.decide(True)
+                    if isinstance(event, agent.Report):
+                        reports.append(event.entry)
+
+                agent.run(stream, "", self.body, workspace, emit)
+                self.assertEqual(approvals, [calls[i]["function"]["name"] for i in expected])
+                self.assertEqual(len(reports), len(calls))
+                self.assertEqual(json.loads(stream.requests[-1]["messages"][-2]["content"])["output"], "three")
+                self.assertFalse((self.root / "text").exists())
+
+    def test_file_policy_checks_shell_writes(self):
+        for command in ["rm text", "echo 1 > text", "cat text; touch file", "ls $(pwd)",
+                        "pwd\nls", "python3 script.py", "find . -delete", "sed -i s/a/b/ text"]:
+            self.assertTrue(agent.needs_confirmation("files", "run_command", {"command": command}))
+        self.assertTrue(agent.needs_confirmation("unknown", "read_file", {}))
+        workspace = agent.Workspace(self.root, enabled=agent.ALL_TOOLS, confirmation="files")
+        stream = FakeStream([{"tool_calls": [{"function": {"name": "run_command",
+                                                           "arguments": {"command": "touch file"}}}]}],
+                            [{"content": "Done"}])
+        agent.run(stream, "", self.body, workspace,
+                  lambda e: e.decide(False) if isinstance(e, agent.Approval) else None)
+        self.assertFalse((self.root / "file").exists())
+
+    def test_deletion_requires_tool_and_regular_file(self):
+        path = self.root / "file"
+        path.write_text("test")
+        with self.assertRaises(ollama.OllamaError):
+            self.workspace.execute(call("delete_file", "file"))
+        workspace = agent.Workspace(self.root, enabled={"delete_file"}, confirmation="never")
+        (self.root / "link").symlink_to(path)
+        (self.root / "dir").mkdir()
+        for name in ("link", "dir", "../outside", ".hidden"):
+            with self.assertRaises((ValueError, OSError, ollama.OllamaError)):
+                workspace.execute(call("delete_file", name))
+        self.assertEqual(path.read_text(), "test")
+
+    def test_cancel_between_automatic_actions(self):
+        self.workspace.confirmation = "never"
+        stream = FakeStream([{"tool_calls": [call("list_directory", "."),
+                                             call("create_file", "x", content="cancelled")]}])
+        agent.run(stream, "", self.body, self.workspace,
+                  lambda e: stream.cancelled.set() if isinstance(e, agent.Report) else None)
+        self.assertFalse((self.root / "x").exists())
+
+    def test_no_escape_or_special_files(self):
+        outside = self.root.parent / "outside"
+        outside.write_text("unchanged")
+        (self.root / "directory").symlink_to(self.root.parent)
+        (self.root / "link").symlink_to(outside)
+        os.link(outside, self.root / "hardlink")
+        (self.root / "binary").write_bytes(b"abc\0def")
+        (self.root / "large").write_bytes(b"x" * (agent.MAX_BYTES + 1))
+        os.mkfifo(self.root / "fifo")
+        for path in ["../outside", str(outside), ".hidden", "directory/outside", "link", "hardlink",
+                     "binary", "large", "fifo"]:
+            with self.subTest(path=path), self.assertRaises((ollama.OllamaError, OSError, ValueError)):
+                self.workspace.execute(call("read_file", path))
+        with self.assertRaises(OSError):
+            self.workspace.execute(call("create_file", "directory/new", content="blocked"))
+        self.assertFalse((self.root.parent / "new").exists())
+        self.assertEqual(outside.read_text(), "unchanged")
+
+    def test_streamed_calls_and_denial(self):
+        (self.root / "test.txt").write_text("private")
+        read = call("read_file", "test.txt")
+        create = call("create_file", "copy.txt", content="blocked")
+        stream = FakeStream([{"thinking": "plan"}, {"tool_calls": [read]}, {"tool_calls": [create]}],
+                            [{"content": "Done"}])
+        reports = []
+
+        def emit(event):
+            if isinstance(event, agent.Approval):
+                event.decide(event.name == "read_file")
+            elif isinstance(event, agent.Report):
+                reports.append(event.entry)
+
+        agent.run(stream, "", self.body, self.workspace, emit)
+        self.assertEqual(len(stream.requests), 2)
+        self.assertEqual({t["function"]["name"] for t in stream.requests[0]["tools"]}, agent.DEFAULT_TOOLS)
+        assistant, one, two = stream.requests[1]["messages"][-3:]
+        self.assertEqual(assistant["tool_calls"], [read, create])
+        self.assertEqual(assistant["thinking"], "plan")
+        self.assertEqual(one["role"], "tool")
+        self.assertEqual(one["tool_name"], "read_file")
+        self.assertEqual(json.loads(one["content"])["content"], "private")
+        self.assertIn("error", json.loads(two["content"]))
+        self.assertFalse((self.root / "copy.txt").exists())
+        self.assertNotIn("private", str(reports))
+        self.assertNotIn("private", str(self.body))
+
+    def test_stop_while_awaiting_approval(self):
+        stream = FakeStream([{"tool_calls": [call("create_file", "x", content="test")]}])
+
+        def stop(event):
+            if isinstance(event, agent.Approval):
+                stream.cancelled.set()
+
+        agent.run(stream, "", self.body, self.workspace, stop)
+        self.assertEqual(len(stream.requests), 1)
+        self.assertFalse((self.root / "x").exists())
+
+    def test_many_actions_in_one_turn(self):
+        listing = call("list_directory", ".")
+        stream = FakeStream([{"tool_calls": [listing] * 12}],
+                            *[[{"tool_calls": [listing]}] for _ in range(10)], [{"content": "Done"}])
+
+        def emit(event):
+            if isinstance(event, agent.Approval):
+                event.decide(True)
+
+        agent.run(stream, "", self.body, self.workspace, emit)
+        self.assertEqual(len(stream.requests), 12)
+        self.assertEqual(sum(m["role"] == "tool" for m in stream.requests[-1]["messages"]), 22)
+
+    def test_invalid_calls(self):
+        for calls in [[call("unknown", ".")], [call("read_file", "x", extra="invalid")],
+                      "not a list"]:
+            with self.subTest(calls=calls), self.assertRaises(ollama.OllamaError):
+                agent.run(FakeStream([{"tool_calls": calls}]), "", self.body, self.workspace,
+                          lambda e: self.fail("No approval expected"))

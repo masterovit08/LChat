@@ -1,0 +1,356 @@
+import json
+import os
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from lchat import ollama
+from lchat.store import Store, export_markdown
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.server.request_path = self.path
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"models":[{"name":"a:1"},{"name":"b:2","size":1000}]}')
+
+    def do_POST(self):
+        self.server.request_path = self.path
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.send_response(200)
+        self.end_headers()
+        if self.path.endswith("/api/show"):
+            self.wfile.write(b'{"capabilities":["completion","tools"]}' if body["model"] == "b:2"
+                             else b'{"capabilities":["completion"]}')
+            return
+        self.server.body = body
+        self.wfile.write(self.server.reply)
+
+
+class TestTransport(unittest.TestCase):
+    def setUp(self):
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = f"http://127.0.0.1:{self.httpd.server_port}/ollama"
+        threading.Thread(target=self.httpd.serve_forever, args=(.03,), daemon=True).start()
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+
+    def test_address(self):
+        self.assertEqual(ollama.normalize(" localhost:11434/api/ "), "http://localhost:11434")
+        self.assertEqual(ollama.normalize("https://[::1]:8888/ai/"), "https://[::1]:8888/ai")
+        for bad in ["", "http://", "ftp://server", "a:x", "a:99999", "a b", "a?k=t",
+                    "https://user:pass@server"]:
+            with self.assertRaises(ValueError):
+                ollama.normalize(bad)
+
+    def test_cloud(self):
+        self.assertTrue(ollama.is_cloud({"name": "a", "remote_host": "https://ollama.com"}))
+        self.assertFalse(ollama.is_cloud({"name": "a"}))
+
+    def test_tags(self):
+        data = ollama.models(self.server)
+        self.assertEqual(list(data), ["a:1", "b:2"])
+        self.assertEqual(self.httpd.request_path, "/ollama/api/tags")
+
+    def test_tools_capability_and_unrequested_call(self):
+        self.assertIn("tools", ollama.capabilities(self.server, "b:2"))
+        self.assertEqual(self.httpd.request_path, "/ollama/api/show")
+        self.assertNotIn("tools", ollama.capabilities(self.server, "a:1"))
+        self.httpd.reply = b'{"message":{"tool_calls":[{}]},"done":true}\n'
+        with self.assertRaises(ollama.OllamaError):
+            ollama.Stream().run(self.server, {}, lambda _: None)
+
+    def test_chat(self):
+        self.httpd.reply = (
+            b'{"message":{"thinking":"hmm"}}\n'
+            b'{"message":{"content":"**Hello**"}}\n'
+            b'{"done":true,"eval_count":1}\n'
+        )
+        events = []
+        history = [
+            {"role": "user", "content": "вопрос"},
+            {"role": "assistant", "content": "ответ", "thinking": "private", "model": "other"},
+            {"role": "user", "content": "test", "files": [
+                {"name": "a.txt", "text": "source"}, {"name": "a.png", "image": "abcd"},
+            ]},
+        ]
+        body = ollama.payload("a:1", history, dict(system="rules", temperature=.2, context=8192))
+        ollama.Stream().run(self.server, body, events.append)
+        self.assertEqual(self.httpd.request_path, "/ollama/api/chat")
+        self.assertEqual(self.httpd.body["messages"], [
+            {"role": "system", "content": "rules"},
+            {"role": "user", "content": "вопрос"},
+            {"role": "assistant", "content": "ответ"},
+            {"role": "user", "content": "test\n\n--- a.txt ---\nsource", "images": ["abcd"]},
+        ])
+        self.assertEqual(self.httpd.body["options"], {"temperature": .2, "num_ctx": 8192})
+        self.assertEqual(events[1]["message"]["content"], "**Hello**")
+        self.assertTrue(events[-1]["done"])
+
+    def test_error_and_truncated_stream(self):
+        for body in [b'{"error":"missing model"}\n', b'{"message":{"content":"incomplete"}}\n',
+                     b'not json', b'{"message":false}']:
+            self.httpd.reply = body
+            with self.assertRaises(ollama.OllamaError):
+                ollama.Stream().run(self.server, {}, lambda _: None)
+
+    def test_cancel(self):
+        self.httpd.reply = b'{"message":{"content":"one"}}\n{"message":{"content":"two"}}\n'
+        stream = ollama.Stream()
+        events = []
+
+        def cancel(event):
+            events.append(event)
+            stream.cancel()
+
+        stream.run(self.server, {}, cancel)
+        self.assertEqual(len(events), 1)
+
+    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    def test_chat_window(self):
+        from lchat import dialogs
+        from lchat.app import Application, Window
+        from lchat.ui import Gdk, Gio, GLib
+
+        def wait_until(predicate):
+            loop = GLib.MainLoop()
+
+            def poll():
+                if predicate():
+                    loop.quit()
+                    return False
+                return True
+
+            poll_id = GLib.timeout_add(20, poll)
+            deadline = GLib.timeout_add_seconds(5, loop.quit)
+            loop.run()
+            if predicate():
+                GLib.source_remove(deadline)
+            else:
+                GLib.source_remove(poll_id)
+                self.fail("Истекло время ожидания интерфейса")
+
+        self.httpd.reply = b'{"message":{"content":"## Answer"}}\n{"done":true}\n'
+        app = Application()
+        app.set_flags(Gio.ApplicationFlags.NON_UNIQUE)
+        app.register(None)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        store = Store(directory.name)
+        store.select(self.server, "a:1")
+        store.db.close()
+        window = Window(app, directory.name)
+        window.present()
+
+        def close():
+            window.close()
+            wait_until(lambda: not window.get_visible())
+
+        self.addCleanup(close)
+        wait_until(lambda: not window.loading)
+        self.assertEqual(window.accent, "purple")
+        self.assertFalse(window.composer.agent_button.get_sensitive())
+        window.store.preferences(accent="green")
+        window.update_theme()
+        self.assertTrue(window.has_css_class("accent-green"))
+        self.assertFalse(window.has_css_class("accent-purple"))
+        self.assertIn("b:2", window.models)
+        window.select_model("b:2")
+        window.composer.insert("Тест")
+        window.composer.submit.emit("clicked")
+        self.assertTrue(window.busy)
+        ident = window.chat["id"]
+        window.new_chat()
+        wait_until(lambda: not window.jobs)
+        window.open_chat(ident)
+        self.assertEqual(window.answer.body.get_first_child().get_text(), "Answer")
+        self.assertEqual(self.httpd.body["model"], "b:2")
+        self.assertNotIn("tools", self.httpd.body)
+        window.edit()
+        window.composer.set_draft("Изменено")
+        window.send()
+        wait_until(lambda: not window.busy)
+        self.assertEqual(self.httpd.body["messages"], [{"role": "user", "content": "Изменено"}])
+        window.retry()
+        window.stop()
+        self.assertTrue(window.chat["messages"][-1]["stopped"])
+        wait_until(window.composer.agent_button.get_sensitive)
+        menu = window.composer.agent_menu
+        original = dialogs.choose_folder
+        dialogs.choose_folder = lambda parent, title, selected: selected(directory.name)
+        try:
+            menu.popup()
+            wait_until(menu.get_visible)
+            menu.checks["terminal"].set_active(True)
+            self.assertEqual(window.workspace.enabled, {"run_command"})
+            menu.checks["terminal"].set_active(False)
+            self.assertFalse(window.workspace.enabled)
+            menu.popdown()
+        finally:
+            dialogs.choose_folder = original
+        window.composer.insert("Без инструментов")
+        window.send()
+        wait_until(lambda: not window.busy)
+        self.assertNotIn("tools", self.httpd.body)
+        window.set_workspace(directory.name)
+        self.httpd.reply = (
+            b'{"message":{"tool_calls":[{"function":{"name":"create_file",'
+            b'"arguments":{"path":"result.txt","content":"approved"}}}]},"done":true}\n'
+        )
+        window.composer.insert("Создай файл")
+        window.send()
+        job = window.jobs[ident]
+        wait_until(lambda: job.pending)
+        self.assertFalse((Path(directory.name) / "result.txt").exists())
+        self.assertIn("tools", self.httpd.body)
+        window.new_chat()
+        self.assertIsNone(window.workspace)
+        window.decide(job, job.pending, True)
+        self.assertIsNotNone(job.pending)
+        window.open_chat(ident)
+        self.httpd.reply = b'{"message":{"content":"Done"},"done":true}\n'
+        window.messages.get_last_child().get_last_child().get_last_child().emit("clicked")
+        wait_until(lambda: not window.busy)
+        self.assertEqual((Path(directory.name) / "result.txt").read_text(), "approved")
+        self.assertEqual(self.httpd.body["messages"][-1]["role"], "tool")
+        saved = window.store.load(ident)["messages"][-1]
+        self.assertEqual(saved["actions"][0]["status"], "Выполнено")
+        self.assertEqual(saved["content"], "Done")
+        window.composer.terminal_button.emit("clicked")
+        terminal = window.terminal
+        self.assertTrue(window.pane.get_show_sidebar())
+        self.assertIsNone(window.get_visible_dialog())
+        terminal.entry.set_text("printf 'local only'")
+        terminal.entry.emit("activate")
+        wait_until(lambda: terminal.cancel is None)
+        self.assertEqual(terminal.output.get_text(), "$ printf 'local only'\nlocal only")
+        window.composer.text.grab_focus()
+        terminal.click.emit("pressed", 1, 40., 240.)
+        wait_until(lambda: window.get_focus().is_ancestor(terminal.entry))
+        terminal.entry.set_text("draft")
+        terminal.history_key(None, Gdk.KEY_Up, 0, 0)
+        self.assertEqual(terminal.entry.get_text(), "printf 'local only'")
+        terminal.history_key(None, Gdk.KEY_Down, 0, 0)
+        self.assertEqual(terminal.entry.get_text(), "draft")
+        self.assertNotIn("run_command", window.workspace.enabled)
+        window.toggle_terminal()
+        self.assertFalse(window.pane.get_show_sidebar())
+        window.toggle_terminal()
+        self.assertIs(terminal, window.terminal)
+        window.toggle_terminal()
+        menu.popup()
+        wait_until(menu.get_visible)
+        self.assertEqual(menu.confirmation.get_selected(), 0)
+        menu.confirmation.set_selected(2)
+        self.assertEqual(window.workspace.confirmation, "commands")
+        menu.confirmation.set_selected(0)
+        menu.checks["terminal"].set_active(True)
+        menu.checks["document-open"].set_active(False)
+        self.assertIn("run_command", window.workspace.enabled)
+        self.assertNotIn("read_file", window.workspace.enabled)
+        menu.popdown()
+        self.httpd.reply = (
+            b'{"message":{"tool_calls":[{"function":{"name":"run_command",'
+            b'"arguments":{"command":"cat result.txt"}}}]},"done":true}\n'
+        )
+        window.composer.insert("Прочитай через Bash")
+        window.send()
+        job = window.jobs[ident]
+        wait_until(lambda: job.pending)
+        self.assertNotIn("read_file", [t["function"]["name"] for t in self.httpd.body["tools"]])
+        self.assertFalse(window.pane.get_show_sidebar())
+        self.httpd.reply = b'{"message":{"content":"OK"},"done":true}\n'
+        window.messages.get_last_child().get_last_child().get_last_child().emit("clicked")
+        wait_until(lambda: not window.busy)
+        self.assertEqual(json.loads(self.httpd.body["messages"][-1]["content"]),
+                         {"output": "approved", "exit_code": 0})
+        self.assertNotIn("local only", str(self.httpd.body))
+        self.assertTrue(window.pane.get_show_sidebar())
+        self.assertIn(f"[Агент · {window.workspace.name}] $ cat result.txt\napproved", terminal.output.get_text())
+        self.assertIn("local only", terminal.output.get_text())
+        self.assertEqual(terminal.entry.get_text(), "draft")
+        self.assertFalse(terminal.running)
+        # A manual command and an agent stream can coexist without losing either transcript.
+        terminal.begin(job, "[Агент] $ demo")
+        terminal.display(job, "partial")
+        terminal.entry.set_text("printf concurrent")
+        terminal.entry.emit("activate")
+        wait_until(lambda: terminal.cancel is None)
+        self.assertIn("partial", terminal.output.get_text())
+        terminal.display(job, "partial and final", True)
+        self.assertEqual(terminal.output.get_text().count("partial"), 1)
+        self.assertIn("$ printf concurrent\nconcurrent", terminal.output.get_text())
+        self.assertNotIn("demo", terminal.commands)
+        saved = window.store.load(ident)["messages"][-1]
+        self.assertEqual(saved["actions"][0]["status"], "Выполнено")
+        self.assertNotIn("approved", str(saved))
+        self.httpd.reply = (
+            b'{"message":{"tool_calls":[{"function":{"name":"edit_file","arguments":'
+            b'{"path":"result.txt","edits":[{"old":"app","new":"imp"},{"old":"ed","new":"e"}]}}}]},'
+            b'"done":true}\n'
+        )
+        window.composer.insert("Измени два фрагмента")
+        window.send()
+        job = window.jobs[ident]
+        wait_until(lambda: job.pending)
+        self.assertEqual((Path(directory.name) / "result.txt").read_text(), "approved")
+        self.httpd.reply = b'{"message":{"content":"Done"},"done":true}\n'
+        window.messages.get_last_child().get_last_child().get_last_child().emit("clicked")
+        wait_until(lambda: not window.busy)
+        self.assertEqual((Path(directory.name) / "result.txt").read_text(), "improve")
+        self.assertEqual(json.loads(self.httpd.body["messages"][-1]["content"])["replacements"], 2)
+        # A -> B -> A, even with matching basenames, including a reload from SQLite.
+        terminal.entry.set_text("")
+        second = Path(directory.name) / Path(directory.name).name
+        second.mkdir()
+        window.set_workspace(second)
+        self.assertEqual(terminal.workspace.root, second)
+        window.composer.insert("Только во второй папке")
+        window.send()
+        wait_until(lambda: not window.busy)
+        self.assertEqual([m["content"] for m in self.httpd.body["messages"] if m["role"] != "system"],
+                         ["Только во второй папке"])
+        window.new_chat()
+        window.open_chat(ident)
+        window.set_workspace(directory.name)
+        window.composer.insert("Возврат")
+        window.send()
+        wait_until(lambda: not window.busy)
+        prompts = [m["content"] for m in self.httpd.body["messages"] if m["role"] == "user"]
+        self.assertEqual(prompts, ["Создай файл", "Прочитай через Bash", "Измени два фрагмента", "Возврат"])
+        self.assertNotIn("workspace_key", str(self.httpd.body))
+        window.select_model("a:1")
+        self.assertIsNone(window.workspace)
+        window.connect_server("http://other", {"c": {}}, "c")
+        self.assertEqual(window.chat["messages"], [])
+        self.assertEqual(window.store.history("http://other"), [])
+
+
+class TestStore(unittest.TestCase):
+    def test_persistence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(directory)
+            store.select("http://a", "one")
+            store.preferences(accent="teal")
+            chat = dict(server="http://a", title="Тест", model="one", messages=[
+                {"role": "user", "content": "Задача"},
+                {"role": "assistant", "model": "one", "content": "**Ответ**"},
+            ])
+            store.save(chat)
+            store.db.close()
+            store = Store(directory)
+            self.assertEqual(store.settings["accent"], "teal")
+            self.assertEqual(store.settings["models"]["http://a"], "one")
+            store.select("http://b", "two")
+            self.assertFalse(store.history("http://b"))
+            self.assertEqual(len(store.history("http://a")), 1)
+            self.assertIn("## one\n\n**Ответ**", export_markdown(store.load(chat["id"])))
+            store.delete(chat["id"])
+            self.assertFalse(store.history("http://a"))
+            store.db.close()

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=LChat
+Comment=Chat with Ollama models
+Comment[ru]=Общение с моделями Ollama
+Exec=lchat
+Icon=io.github.ilrez.LChat
+Terminal=false
+Type=Application
+Categories=GNOME;GTK;Network;Chat;
+Keywords=Ollama;AI;LLM;Markdown;

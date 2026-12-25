@@ -1,0 +1,765 @@
+import queue
+import sys
+import threading
+from datetime import datetime, date
+from pathlib import Path
+
+from . import APP_ID, agent, dialogs, ollama
+from .conversation import Answer, Composer, approval_card, question, welcome
+from .store import Store, export_markdown
+from .ui import (ACCENTS, Adw, CENTER, Gdk, Gio, GLib, Gtk, button, clear, column, icon,
+                 label, row, scroll, truncated)
+
+
+class Job:
+    def __init__(self, chat, settings, workspace=None, cloud=False):
+        self.chat = chat
+        self.events = queue.SimpleQueue()
+        self.stream = ollama.Stream()
+        history = chat["messages"][:-1]
+        if workspace:
+            history = [msg for msg in history if msg.get("workspace_key") == workspace.key]
+        self.body = ollama.payload(chat["model"], history, settings)
+        self.workspace = workspace
+        self.cloud = cloud
+        self.pending = None
+        self.command_running = False
+
+    def run(self):
+        try:
+            if self.workspace:
+                agent.run(self.stream, self.chat["server"], self.body, self.workspace, self.events.put)
+            else:
+                self.stream.run(self.chat["server"], self.body, self.events.put)
+        except Exception as exc:
+            self.events.put({"error": ollama.error_text(exc)})
+        finally:
+            self.events.put(None)
+
+    def collect(self, on_command=None):
+        message = self.chat["messages"][-1]
+        while not self.events.empty():
+            event = self.events.get()
+            if event is None:
+                if not (message["content"].strip() or message.get("error")):
+                    message["error"] = "Модель не вернула текст ответа."
+                return True
+            if isinstance(event, agent.Approval):
+                self.pending = event
+                self.command_running = False
+                continue
+            if isinstance(event, agent.CommandEvent):
+                self.command_running = not event.done
+                if on_command:
+                    on_command(self, event)
+                continue
+            if isinstance(event, agent.Report):
+                self.command_running = False
+                message.setdefault("actions", []).append(event.entry)
+                continue
+            if "error" in event:
+                message["error"] = event["error"]
+            chunk = event.get("message", {})
+            message["content"] += chunk.get("content", "")
+            message["thinking"] += chunk.get("thinking", "")
+            count, ns = event.get("eval_count"), event.get("eval_duration")
+            if isinstance(count, int) and isinstance(ns, int) and ns > 0:
+                message["stats"] = f"{count} ток.  ·  {count * 1e9 / ns:.1f} ток./с"
+        return False
+
+
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app, directory=None):
+        super().__init__(application=app, title="LChat", default_width=1110, default_height=760,
+                         width_request=360, height_request=450)
+        self.store = Store(directory or Path(GLib.get_user_data_dir()) / APP_ID)
+        self.server = self.store.settings["server"]
+        self.model = self.store.settings["models"].get(self.server, "")
+        self.models = {}
+        self.request_id = 0
+        self.status = "Подключение к Ollama…"
+        self.loading = True
+        self.chat = None
+        self.jobs = {}
+        self.workspace = None
+        self.terminal = None
+        self.drafts = {}
+        self.follow = True
+        self.editing = False
+        self.closing = False
+        self.accent = None
+        self.accent_handler = Adw.StyleManager.get_default().connect(
+            "notify::accent-color", lambda *_: self.set_accent(self.accent))
+        self.update_theme()
+        self.toasts = Adw.ToastOverlay()
+        self.set_content(self.toasts)
+        self.split = Adw.OverlaySplitView(min_sidebar_width=245, max_sidebar_width=290,
+                                          sidebar_width_fraction=0.25)
+        main = Adw.BreakpointBin(child=self.split, width_request=360, height_request=450)
+        self.pane = Adw.OverlaySplitView(content=main, sidebar_position=Gtk.PackType.END,
+                                         show_sidebar=False, pin_sidebar=True, enable_show_gesture=False,
+                                         min_sidebar_width=320, max_sidebar_width=640,
+                                         sidebar_width_fraction=.4)
+        self.toasts.set_child(self.pane)
+        self.setup_sidebar()
+        self.setup_content()
+        self.setup_actions(app)
+        bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 760sp"))
+        bp.add_setter(self.split, "collapsed", True)
+        main.add_breakpoint(bp)
+        compact = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 760sp"))
+        compact.add_setter(self.pane, "collapsed", True)
+        self.add_breakpoint(compact)
+        self.split.connect("notify::collapsed", self.collapsed)
+        self.pane.connect("notify::show-sidebar", self.terminal_visibility)
+        self.connect("close-request", self.close_window)
+        self.new_chat()
+        self.refresh()
+
+    @property
+    def busy(self):
+        return bool(self.chat and self.chat.get("id") in self.jobs)
+
+    def update_theme(self):
+        schemes = [Adw.ColorScheme.DEFAULT, Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK]
+        Adw.StyleManager.get_default().set_color_scheme(schemes[self.store.settings["theme"]])
+        self.set_accent(self.store.settings["accent"])
+
+    def set_accent(self, name):
+        if name not in ACCENTS:
+            name = "purple"
+        for key in ACCENTS:
+            self.remove_css_class("accent-" + key)
+        self.accent = name
+        self.add_css_class("accent-" + name)
+        if name == "system":
+            # Use the system hue for the illustrations and native CSS colors for controls.
+            hue = Adw.StyleManager.get_default().get_accent_color().value_nick
+            self.add_css_class("accent-" + hue)
+
+    def toast(self, title):
+        self.toasts.add_toast(Adw.Toast(title=title, timeout=3, use_markup=False))
+
+    def setup_actions(self, app):
+        for name, keys, func in [
+            ("new", ["<Control>n"], self.new_chat), ("search", ["<Control>f"], self.find),
+            ("settings", ["<Control>comma"], lambda: dialogs.preferences(self)),
+            ("server", ["<Control>l"], self.show_servers), ("close", ["<Control>q"], self.close),
+            ("sidebar", ["F9"], self.toggle_sidebar), ("stop", ["Escape"], self.escape),
+            ("terminal", ["<Control>grave"], self.toggle_terminal),
+        ]:
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", lambda *_, f=func: f())
+            self.add_action(action)
+            app.set_accels_for_action("win." + name, keys)
+
+    def setup_sidebar(self):
+        view = Adw.ToolbarView(css_classes=["history-panel"])
+        header = Adw.HeaderBar(show_title=False)
+        brand = row(9)
+        brand.append(icon("logo", 32))
+        brand.append(label("LChat", "brand"))
+        header.pack_start(brand)
+        header.pack_end(button("system-search", "Поиск по чатам (Ctrl+F)", self.find))
+        view.add_top_bar(header)
+        box = column(10, margin_start=12, margin_end=12, margin_top=8, margin_bottom=12)
+        add = row(8, halign=CENTER)
+        add.append(icon("list-add"))
+        add.append(label("Новый чат", "heading"))
+        new = Gtk.Button(child=add, css_classes=["new-chat", "suggested-action"],
+                         tooltip_text="Новый чат (Ctrl+N)")
+        new.connect("clicked", lambda _: self.new_chat())
+        box.append(new)
+        self.search = Gtk.SearchEntry(placeholder_text="Найти чат", visible=False)
+        self.search.connect("search-changed", lambda *_: self.history())
+        self.search.connect("stop-search", lambda *_: self.find())
+        box.append(self.search)
+        self.recent = column(2)
+        box.append(scroll(self.recent, vexpand=True))
+        box.append(Gtk.Separator())
+        footer = row(4)
+        server = row(10)
+        self.dot = Gtk.Box(valign=CENTER)
+        server.append(self.dot)
+        meta = column(3)
+        meta.append(truncated("Ollama", "heading"))
+        self.address = truncated("", "caption", "dim-label")
+        meta.append(self.address)
+        server.append(meta)
+        self.host = Gtk.Button(child=server, css_classes=["flat", "host"])
+        self.host.connect("clicked", lambda _: self.show_servers())
+        footer.append(self.host)
+        footer.append(button("preferences-system", "Настройки (Ctrl+,)", lambda: dialogs.preferences(self)))
+        box.append(footer)
+        view.set_content(box)
+        self.split.set_sidebar(view)
+
+    def setup_content(self):
+        view = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        header.pack_start(button("sidebar-show", "Боковая панель (F9)", self.toggle_sidebar))
+        self.picker, self.fill_picker = dialogs.model_popup(self)
+        self.model_label = truncated("", "heading")
+        self.model_label.set_max_width_chars(32)
+        self.model_button = Gtk.MenuButton(child=self.model_label, always_show_arrow=True,
+                                           popover=self.picker, css_classes=["flat", "selector"])
+        header.set_title_widget(self.model_button)
+        self.menu = Gtk.Popover()
+        self.menu_button = Gtk.MenuButton(icon_name="view-more-symbolic", popover=self.menu,
+                                          tooltip_text="Меню чата")
+        header.pack_end(self.menu_button)
+        header.pack_end(button("tune", "Параметры генерации", lambda: dialogs.preferences(self)))
+        view.add_top_bar(header)
+        box = column()
+        self.banner = Adw.Banner(button_label="Серверы")
+        self.banner.connect("button-clicked", lambda _: self.show_servers())
+        box.append(self.banner)
+        self.messages = column(30, margin_top=18, margin_bottom=20, margin_start=20, margin_end=20)
+        self.thread = Adw.Clamp(child=self.messages, maximum_size=820, tightening_threshold=630)
+        self.page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.scroller = scroll(self.page, vexpand=True)
+        self.adjustment = self.scroller.get_vadjustment()
+        self.adjustment.connect("changed", self.size_changed)
+        self.adjustment.connect("value-changed", self.position_changed)
+        viewport = Gtk.Overlay(child=self.scroller)
+        self.jump = button("go-bottom", "К последнему сообщению", self.bottom, "circular", "jump")
+        self.jump.set_halign(CENTER)
+        self.jump.set_valign(Gtk.Align.END)
+        self.jump.set_margin_bottom(10)
+        self.jump.set_visible(False)
+        viewport.add_overlay(self.jump)
+        box.append(viewport)
+        self.composer = Composer(self)
+        bottom = column(6, margin_start=18, margin_end=18, margin_bottom=18, margin_top=8)
+        self.edit_bar = Adw.Banner(title="Изменение последнего запроса", button_label="Отмена")
+        self.edit_bar.connect("button-clicked", lambda *_: self.cancel_edit())
+        bottom.append(self.edit_bar)
+        bottom.append(self.composer)
+        box.append(Adw.Clamp(child=bottom, maximum_size=820, tightening_threshold=630))
+        view.set_content(box)
+        self.split.set_content(view)
+
+    def menu_items(self):
+        box = column(2, width_request=210)
+        items = []
+        if self.chat.get("id"):
+            items.extend([("document-edit", "Переименовать", self.rename),
+                          ("document-save-as", "Экспорт в Markdown", self.export),
+                          ("edit-delete", "Удалить чат", self.delete)])
+        items.extend([("terminal", "Терминал", self.toggle_terminal),
+                      ("computer", "Серверы Ollama", self.show_servers),
+                      ("preferences-system", "Настройки", lambda: dialogs.preferences(self)),
+                      ("help-about", "О приложении", self.about)])
+
+        def run(_, action):
+            self.menu.popdown()
+            action()
+
+        for name, title, action in items:
+            line = row(12)
+            line.append(icon(name))
+            line.append(label(title))
+            b = Gtk.Button(child=line, css_classes=["flat"])
+            b.connect("clicked", run, action)
+            box.append(b)
+        self.menu.set_child(box)
+
+    def collapsed(self, *_):
+        small = self.split.get_collapsed()
+        self.split.set_show_sidebar(not small)
+        self.composer.hint.set_visible(not small)
+
+    def toggle_sidebar(self):
+        self.split.set_show_sidebar(not self.split.get_show_sidebar())
+
+    def toggle_terminal(self):
+        if self.pane.get_show_sidebar():
+            self.pane.set_show_sidebar(False)
+        elif self.terminal:
+            self.open_terminal(self.terminal.workspace)
+        elif self.workspace:
+            self.open_terminal(self.workspace)
+        else:
+            self.choose_terminal_folder()
+
+    def choose_terminal_folder(self):
+        def selected(path):
+            try:
+                self.open_terminal(agent.Workspace(path, enabled=()))
+            except (ValueError, OSError) as exc:
+                self.toast(str(exc))
+
+        dialogs.choose_folder(self, "Рабочая папка терминала", selected)
+
+    def open_terminal(self, workspace, *, automatic=False):
+        if not self.terminal:
+            self.terminal = dialogs.Terminal(self, workspace)
+            self.pane.set_sidebar(self.terminal)
+        else:
+            self.terminal.use_workspace(workspace, automatic=automatic)
+        self.pane.set_show_sidebar(True)
+        if not automatic:
+            self.terminal.entry.grab_focus()
+
+    def agent_command(self, job, event):
+        if event.command is not None:
+            folder = self.terminal.workspace if self.terminal and job.chat is not self.chat else job.workspace
+            self.open_terminal(folder, automatic=True)
+            prompt = f"[Агент · {job.workspace.name}] $ {event.command}"
+            self.terminal.begin(job, prompt)
+        else:
+            self.terminal.display(job, event.output, event.done)
+
+    def terminal_visibility(self, *_):
+        shown = self.pane.get_show_sidebar()
+        self.composer.terminal_button.set_tooltip_text(
+            ("Скрыть терминал" if shown else "Открыть терминал") + " (Ctrl+`)")
+        if shown:
+            self.composer.terminal_button.add_css_class("active")
+        else:
+            self.composer.terminal_button.remove_css_class("active")
+            self.composer.text.grab_focus()
+
+    def find(self):
+        self.split.set_show_sidebar(True)
+        if self.search.get_visible():
+            self.search.set_text("")
+            self.search.set_visible(False)
+        else:
+            self.search.set_visible(True)
+            self.search.grab_focus()
+
+    def history(self):
+        clear(self.recent)
+        query = self.search.get_text().casefold().strip()
+        section = None
+        for item in self.store.history(self.server):
+            if query not in item["title"].casefold():
+                continue
+            days = (date.today() - datetime.fromtimestamp(item["updated"]).date()).days
+            title = "Сегодня" if days <= 0 else "Вчера" if days == 1 else "Ранее"
+            if section != title:
+                self.recent.append(label(title, "section", "caption", "dim-label", "heading"))
+                section = title
+            line = row(9)
+            if item["id"] in self.jobs and self.jobs[item["id"]].pending:
+                line.append(icon("dialog-question"))
+            elif item["id"] in self.jobs:
+                line.append(Gtk.Spinner(spinning=True))
+            else:
+                line.append(icon("chat"))
+            line.append(truncated(item["title"]))
+            b = Gtk.Button(child=line, tooltip_text=item["title"], css_classes=["flat", "history-item"])
+            if item["id"] == self.chat.get("id"):
+                b.add_css_class("selected")
+            b.connect("clicked", lambda _, ident=item["id"]: self.open_chat(ident))
+            self.recent.append(b)
+        if not section:
+            self.recent.append(label("Ничего не найдено" if query else "Здесь появятся ваши чаты",
+                                     "dim-label", "caption", halign=CENTER, margin_top=22))
+
+    def show_servers(self):
+        dialogs.servers(self)
+
+    def refresh(self):
+        self.request_id += 1
+        ticket = self.request_id
+        self.loading = True
+        self.status = "Подключение к Ollama…"
+        self.connection_ui()
+
+        def ready(data, error):
+            if ticket != self.request_id:
+                return
+            self.loading = False
+            self.models = data
+            self.status = error or ("На сервере нет моделей. Установите их в Ollama."
+                                    if not data else "Сервер подключён")
+            local = next((name for name, info in data.items() if not ollama.is_cloud(info)), None)
+            if local and not self.chat.get("id") and self.model not in data:
+                self.select_model(local)
+            else:
+                if data and self.model not in data:
+                    self.status = "Выберите модель на сервере Ollama."
+                self.connection_ui()
+
+        dialogs.fetch_models(self.server, ready)
+
+    def connect_server(self, server, models, model, error=""):
+        if self.busy and server == self.server:
+            self.toast("Дождитесь ответа или остановите генерацию перед сменой модели.")
+            return
+        self.request_id += 1
+        self.loading = False
+        self.status = error or "Сервер подключён"
+        self.models = models
+        self.store.select(server, model)
+        if server != self.server:
+            self.remember_draft()
+            self.server = server
+            self.chat = None
+            self.new_chat()
+        else:
+            self.select_model(model)
+
+    def select_model(self, name):
+        if self.busy:
+            return
+        if self.model != name:
+            self.workspace = None
+        self.store.select(self.server, name)
+        self.model = self.chat["model"] = name
+        if self.chat.get("id") and not self.busy:
+            self.store.save(self.chat)
+        self.connection_ui()
+
+    def connection_ui(self):
+        valid = self.model in self.models
+        self.address.set_label(self.server.split("://", 1)[-1])
+        self.host.set_tooltip_text(self.server + "\n" + self.status)
+        self.dot.set_css_classes(["status-dot", "checking" if self.loading else
+                                  "online" if self.models else "offline"])
+        cloud = valid and ollama.is_cloud(self.models[self.model])
+        self.model_label.set_text(self.model + (" · Облако" if cloud else "") if valid else "Выбрать модель")
+        self.model_button.set_tooltip_text(self.model if valid else self.status)
+        self.model_button.set_sensitive(not self.busy)
+        if valid:
+            self.check_capabilities(self.models[self.model])
+        if not self.busy and not ollama.supports_tools(self.models.get(self.model, {})):
+            self.workspace = None
+        self.fill_picker()
+        self.composer.update()
+        if self.chat and not self.chat["messages"]:
+            clear(self.page)
+            intro = welcome(self)
+            intro.set_vexpand(True)
+            self.page.append(intro)
+        self.banner.set_title("Выберите доступную модель" if self.models else self.status)
+        self.banner.set_revealed(not valid and not self.loading and bool(self.chat["messages"]))
+
+    def check_capabilities(self, info):
+        if isinstance(info.get("capabilities"), list) or info.get("_checking"):
+            return
+        server, model = self.server, self.model
+        info["_checking"] = True
+
+        def ready(values):
+            info["capabilities"] = values
+            info.pop("_checking", None)
+            if not self.closing and self.models.get(self.model) is info:
+                self.composer.update()
+                self.fill_picker()
+
+        def worker():
+            try:
+                values = ollama.capabilities(server, model)
+            except Exception:
+                values = []
+            GLib.idle_add(ready, values)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def set_workspace(self, path, *, enabled=agent.DEFAULT_TOOLS):
+        if self.busy:
+            return
+        if path and not ollama.supports_tools(self.models.get(self.model, {})):
+            self.toast("Модель не поддерживает инструменты.")
+            return
+        try:
+            self.workspace = agent.Workspace(path, enabled=enabled) if path else None
+        except (ValueError, OSError) as exc:
+            self.toast(str(exc))
+            return
+        if self.terminal and self.workspace:
+            self.terminal.use_workspace(self.workspace, automatic=True)
+        self.composer.update()
+        return True
+
+    def draft_key(self):
+        return self.server, self.chat.get("id")
+
+    def remember_draft(self):
+        if self.chat is not None:
+            self.drafts[self.draft_key()] = (self.composer.value(), self.composer.files, self.editing)
+
+    def new_chat(self):
+        self.remember_draft()
+        model = self.store.settings["models"].get(self.server, "")
+        self.show_chat({"server": self.server, "title": "", "model": model, "messages": []})
+
+    def open_chat(self, chat_id):
+        self.remember_draft()
+        job = self.jobs.get(chat_id)
+        self.show_chat(job.chat if job else self.store.load(chat_id))
+
+    def show_chat(self, chat):
+        self.chat = chat
+        self.model = chat["model"]
+        self.workspace = self.jobs[chat["id"]].workspace if self.busy else None
+        text, files, self.editing = self.drafts.pop(self.draft_key(), ("", [], False))
+        self.edit_bar.set_revealed(self.editing)
+        self.composer.set_draft(text, files)
+        if self.split.get_collapsed():
+            self.split.set_show_sidebar(False)
+        self.follow = True
+        self.render()
+        self.composer.text.grab_focus()
+        GLib.idle_add(self.bottom)
+
+    def render(self):
+        clear(self.messages)
+        if self.chat["messages"]:
+            if self.thread.get_parent() != self.page:
+                clear(self.page)
+                self.page.append(self.thread)
+            messages = self.chat["messages"]
+            for i, msg in enumerate(messages):
+                last = i == len(messages) - 1
+                if msg["role"] == "user":
+                    can_edit = not self.busy and i >= len(messages) - 2
+                    self.messages.append(question(msg, self.edit if can_edit else None))
+                else:
+                    self.answer = Answer(msg, self.busy and last, self.retry if last else None)
+                    self.messages.append(self.answer)
+            if self.busy:
+                job = self.jobs[self.chat["id"]]
+                if job.pending:
+                    self.answer.wait.set_visible(False)
+                    self.messages.append(approval_card(job, self.decide))
+                elif job.command_running:
+                    self.answer.wait.set_visible(True)
+                    self.answer.state.set_text("Выполняется команда Bash…")
+        self.connection_ui()
+        self.menu_items()
+        self.history()
+
+    def size_changed(self, *_):
+        if self.follow:
+            # GtkViewport completes its allocation after the adjustment changes.
+            GLib.idle_add(self.bottom)
+
+    def bottom(self):
+        adj = self.adjustment
+        adj.set_value(max(0, adj.get_upper() - adj.get_page_size()))
+
+    def position_changed(self, adj):
+        self.follow = adj.get_upper() - adj.get_page_size() - adj.get_value() < 65
+        self.jump.set_visible(not self.follow and bool(self.chat and self.chat["messages"]))
+
+    def send(self):
+        text = self.composer.value().strip()
+        files = self.composer.files
+        if self.busy or self.model not in self.models or not (text or files):
+            return
+        if self.editing:
+            self.chat["messages"] = self.chat["messages"][:-2]
+        if not self.chat["messages"]:
+            self.chat["title"] = " ".join((text or files[0]["name"]).split())[:80]
+        self.chat["messages"].append({"role": "user", "content": text, "files": files})
+        self.cancel_edit()
+        self.generate()
+
+    def edit(self):
+        msg = self.chat["messages"][-2]
+        self.editing = True
+        self.edit_bar.set_revealed(True)
+        self.composer.set_draft(msg["content"], msg.get("files"))
+        self.composer.text.grab_focus()
+
+    def cancel_edit(self):
+        self.editing = False
+        self.edit_bar.set_revealed(False)
+        self.composer.set_draft()
+
+    def retry(self):
+        if self.model not in self.models:
+            self.toast("Сначала выберите доступную модель")
+            return
+        if self.editing:
+            self.cancel_edit()
+        self.chat["messages"].pop()
+        self.generate()
+
+    def generate(self):
+        info = self.models[self.model]
+        workspace = self.workspace if ollama.supports_tools(info) else None
+        if workspace and not workspace.enabled:
+            workspace = None
+        question = self.chat["messages"][-1]
+        if workspace:
+            question.update(workspace_key=workspace.key, workspace_name=workspace.name)
+        else:
+            question.pop("workspace_key", None)
+            question.pop("workspace_name", None)
+        self.chat["messages"].append({"role": "assistant", "model": self.model,
+                                      "content": "", "thinking": "", "stopped": True})
+        if workspace:
+            self.chat["messages"][-1]["workspace_key"] = workspace.key
+        self.store.save(self.chat)
+        self.chat["messages"][-1].pop("stopped")
+        job = Job(self.chat, self.store.settings, workspace, ollama.is_cloud(info))
+        self.jobs[self.chat["id"]] = job
+        self.follow = True
+        self.render()
+        GLib.idle_add(self.bottom)
+        threading.Thread(target=job.run, daemon=True).start()
+        GLib.timeout_add(110, self.tick, job)
+
+    def tick(self, job):
+        ident = job.chat["id"]
+        if self.jobs.get(ident) is not job:
+            return False
+        if job.events.empty():
+            return True
+        message = job.chat["messages"][-1]
+        count = len(message.get("actions", []))
+        running = job.command_running
+        if job.collect(self.agent_command):
+            self.finish(job)
+            return False
+        if job.pending or running != job.command_running or len(message.get("actions", [])) != count:
+            if job.chat is self.chat:
+                self.render()
+                if job.pending:
+                    GLib.idle_add(self.bottom)
+            elif job.pending:
+                self.history()
+                self.toast("Требуется подтверждение: " + job.chat["title"])
+        elif job.chat is self.chat:
+            self.answer.update(job.chat["messages"][-1])
+        return True
+
+    def decide(self, job, request, allowed):
+        if (self.closing or self.chat is not job.chat or job.pending is not request
+                or self.jobs.get(self.chat["id"]) is not job):
+            return
+        job.pending = None
+        request.decide(allowed)
+        self.render()
+
+    def finish(self, job):
+        if self.terminal:
+            self.terminal.end_if_running(job)
+        self.jobs.pop(job.chat["id"])
+        self.store.save(job.chat)
+        if job.chat is self.chat:
+            self.render()
+        else:
+            self.history()
+
+    def escape(self):
+        if self.editing:
+            self.cancel_edit()
+        elif self.busy:
+            self.stop()
+
+    def stop(self):
+        job = self.jobs[self.chat["id"]]
+        job.stream.cancel()
+        job.collect(self.agent_command)
+        job.chat["messages"][-1].pop("error", None)
+        job.chat["messages"][-1]["stopped"] = True
+        self.finish(job)
+
+    def rename(self):
+        entry = Gtk.Entry(text=self.chat["title"], activates_default=True, max_length=120)
+        dialog = Adw.AlertDialog(heading="Название чата", extra_child=entry)
+        dialog.add_response("cancel", "Отмена")
+        dialog.add_response("save", "Сохранить")
+        dialog.set_default_response("save")
+        dialog.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+
+        def response(_, choice):
+            if choice == "save" and entry.get_text().strip():
+                self.chat["title"] = entry.get_text().strip()
+                self.store.save(self.chat)
+                self.history()
+
+        dialog.connect("response", response)
+        dialog.present(self)
+        entry.grab_focus()
+
+    def delete(self):
+        dialog = Adw.AlertDialog(heading="Удалить чат?", body=self.chat["title"], body_use_markup=False)
+        dialog.add_response("cancel", "Отмена")
+        dialog.add_response("delete", "Удалить")
+        dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def response(_, choice):
+            if choice == "delete":
+                if self.busy:
+                    self.stop()
+                self.store.delete(self.chat["id"])
+                self.chat = None
+                self.new_chat()
+
+        dialog.connect("response", response)
+        dialog.present(self)
+
+    def export(self):
+        dialog = Gtk.FileDialog(title="Экспорт в Markdown", initial_name="LChat.md")
+        text = export_markdown(self.chat)
+
+        def save(dlg, result):
+            try:
+                file = dlg.save_finish(result)
+            except GLib.Error:
+                return
+            try:
+                file.replace_contents(text.encode(), None, False, Gio.FileCreateFlags.NONE, None)
+                self.toast("Чат сохранён")
+            except GLib.Error as exc:
+                self.toast(exc.message)
+
+        dialog.save(self, None, save)
+
+    def about(self):
+        Adw.AboutDialog(application_name="LChat", application_icon=APP_ID, version="0.1.0",
+                        comments="Чат с моделями Ollama").present(self)
+
+    def close_window(self, *_):
+        if self.closing:
+            return True
+        self.closing = True
+        # IBus on X11 can still query the native surface after focus-out.
+        # Let the input method finish before destroying the window.
+        self.set_focus(None)
+        GLib.idle_add(self.shutdown)
+        return True
+
+    def shutdown(self):
+        Adw.StyleManager.get_default().disconnect(self.accent_handler)
+        if self.terminal:
+            self.terminal.stop()
+        self.request_id += 1
+        for job in self.jobs.values():
+            job.stream.cancel()
+            job.collect()
+            job.chat["messages"][-1]["stopped"] = True
+            self.store.save(job.chat)
+        self.jobs.clear()
+        self.store.db.close()
+        self.destroy()
+
+
+class Application(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID)
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        provider = Gtk.CssProvider()
+        provider.load_from_path(str(Path(__file__).with_name("style.css")))
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,
+                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def do_activate(self):
+        (self.get_active_window() or Window(self)).present()
+
+
+def main():
+    return Application().run(sys.argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

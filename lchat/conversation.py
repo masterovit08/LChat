@@ -1,0 +1,362 @@
+import base64
+from pathlib import Path
+
+from . import agent, dialogs, ollama, shell
+from .markdown import Markdown
+from .ui import (ART, CENTER, END, START, Gdk, GLib, Gtk, Pango, button, clear, column,
+                 copy_button, icon, label, row, scroll, truncated)
+
+
+PROMPTS = [
+    ("bulb", "Объяснить тему", "Объясни простыми словами и приведи пример: ", "violet"),
+    ("code", "Написать код", "Напиши код с комментариями для следующей задачи:\n", "blue"),
+    ("document-edit", "Улучшить текст", "Отредактируй текст, сохранив смысл и авторский стиль:\n\n", "green"),
+    ("compare", "Сравнить варианты", "Сравни варианты в таблице и объясни, когда лучше выбрать каждый:\n", "orange"),
+]
+
+
+def welcome(window):
+    box = column(0, valign=CENTER, halign=CENTER, margin_top=18, margin_bottom=24,
+                 margin_start=16, margin_end=16)
+    art = Gtk.Picture.new_for_filename(str(ART / "welcome.svg"))
+    art.add_css_class("brand-art")
+    art.set_halign(CENTER)
+    art.set_size_request(280, 162)
+    box.append(art)
+    online = bool(window.model and window.model in window.models)
+    title = "С чего начнём?" if online else "Добро пожаловать в LChat"
+    box.append(label(title, "welcome-title", halign=CENTER, wrap=True,
+                     justify=Gtk.Justification.CENTER, margin_top=8))
+    if online:
+        grid = column(10, margin_top=28)
+        for i, (name, title, prompt, color) in enumerate(PROMPTS):
+            if i % 2 == 0:
+                pair = row(10, homogeneous=True)
+                grid.append(pair)
+            line = row(10)
+            image = icon(name, 19)
+            image.set_css_classes(["prompt-icon", color])
+            line.append(image)
+            line.append(label(title, "prompt-label", wrap=True))
+            b = Gtk.Button(child=line, css_classes=["prompt"])
+            b.connect("clicked", lambda _, p=prompt: window.composer.insert(p))
+            pair.append(b)
+        box.append(grid)
+    else:
+        box.append(label(window.status, "dim-label", wrap=True, max_width_chars=42,
+                         halign=CENTER, justify=Gtk.Justification.CENTER, margin_top=10,
+                         wrap_mode=Pango.WrapMode.WORD_CHAR))
+        if window.loading:
+            box.append(Gtk.Spinner(spinning=True, margin_top=20))
+        else:
+            connect = Gtk.Button(label="Настроить подключение", halign=CENTER,
+                                 css_classes=["suggested-action", "pill"], margin_top=22)
+            connect.connect("clicked", lambda _: window.show_servers())
+            box.append(connect)
+    return box
+
+
+class Composer(Gtk.Box):
+    def __init__(self, window):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["composer"])
+        self.window = window
+        self.files = []
+        self.attachments = column(3, visible=False)
+        self.append(self.attachments)
+        self.text = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, css_classes=["input"],
+                                 accepts_tab=False, top_margin=4, bottom_margin=4)
+        self.buffer = self.text.get_buffer()
+        overlay = Gtk.Overlay(child=scroll(self.text, min_content_height=30, min_content_width=1,
+                                          max_content_height=145, propagate_natural_height=True))
+        self.placeholder = label("Напишите сообщение…", "placeholder", can_target=False,
+                                 valign=START, margin_top=4)
+        overlay.add_overlay(self.placeholder)
+        self.append(overlay)
+        tools = row(6)
+        self.attach = button("mail-attachment", "Прикрепить изображение или текстовый файл",
+                             self.pick_file, "flat", "circular")
+        tools.append(self.attach)
+        chip = row(6, halign=CENTER)
+        chip.append(icon("applications-engineering"))
+        self.agent_label = label("Агент", "heading", max_width_chars=18,
+                                 ellipsize=Pango.EllipsizeMode.END)
+        chip.append(self.agent_label)
+        self.agent_menu = dialogs.AgentMenu(window)
+        self.agent_button = Gtk.MenuButton(child=chip, valign=CENTER, popover=self.agent_menu,
+                                          always_show_arrow=True, direction=Gtk.ArrowType.UP,
+                                          css_classes=["flat", "agent-chip"])
+        tools.append(self.agent_button)
+        self.terminal_button = button("terminal", "Открыть терминал (Ctrl+`)", window.toggle_terminal,
+                                      "flat", "circular", "terminal-toggle")
+        tools.append(self.terminal_button)
+        tools.append(Gtk.Box(hexpand=True))
+        self.hint = label("Shift + Enter  ·  новая строка", "caption", "dim-label", margin_end=6)
+        tools.append(self.hint)
+        self.submit = button("go-up", "Отправить (Enter)", self.send, "suggested-action", "circular", "send")
+        tools.append(self.submit)
+        self.append(tools)
+        self.buffer.connect("changed", self.update)
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self.key_pressed)
+        self.text.add_controller(keys)
+
+    def key_pressed(self, _, key, code, mods):
+        if key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not mods & Gdk.ModifierType.SHIFT_MASK:
+            if self.submit.get_sensitive() and not self.window.busy:
+                self.send()
+            return True
+        return False
+
+    def update(self, *_):
+        busy = self.window.busy
+        self.placeholder.set_visible(self.buffer.get_char_count() == 0)
+        self.submit.set_sensitive(busy or (self.window.model in self.window.models
+                                  and bool(self.value().strip() or self.files)))
+        self.submit.set_tooltip_text("Остановить" if busy else "Отправить (Enter)")
+        self.submit.set_icon_name("media-playback-stop-symbolic" if busy else "go-up-symbolic")
+        self.attach.set_sensitive(len(self.files) < 4)
+        info = self.window.models.get(self.window.model, {})
+        supported = ollama.supports_tools(info)
+        self.agent_button.set_sensitive(supported and not busy)
+        workspace = self.window.workspace
+        if workspace and workspace.enabled:
+            self.agent_button.add_css_class("enabled")
+            self.agent_label.set_text("Агент · " + workspace.name)
+            tip = f"Рабочая папка: {workspace.name}\n"
+            tip += f"Подтверждения: {agent.CONFIRMATIONS[workspace.confirmation]}\n"
+            tip += "Нажмите, чтобы изменить настройки или отключить агента."
+        else:
+            self.agent_button.remove_css_class("enabled")
+            self.agent_label.set_text("Агент")
+            if info.get("_checking"):
+                tip = "Проверяю поддержку инструментов…"
+            elif supported:
+                tip = "Инструменты агента и рабочая папка"
+            else:
+                tip = "Для агентского режима нужна модель с поддержкой инструментов (tools)."
+        self.agent_button.set_tooltip_text(tip)
+
+    def send(self):
+        if self.window.busy:
+            self.window.stop()
+        else:
+            self.window.send()
+
+    def value(self):
+        return self.buffer.get_text(*self.buffer.get_bounds(), False)
+
+    def insert(self, prompt):
+        self.buffer.insert_at_cursor(prompt)
+        self.text.grab_focus()
+
+    def set_draft(self, text="", files=None):
+        self.files = list(files or [])
+        self.buffer.set_text(text)
+        self.show_files()
+
+    def show_files(self):
+        clear(self.attachments)
+        self.attachments.set_visible(bool(self.files))
+        for file in self.files:
+            item = row(6)
+            item.append(icon("insert-image" if "image" in file else "document-open"))
+            item.append(truncated(file["name"], "caption"))
+            item.append(button("window-close", "Убрать", lambda f=file: self.remove_file(f),
+                               "flat", "compact"))
+            self.attachments.append(item)
+        self.update()
+
+    def remove_file(self, file):
+        self.files.remove(file)
+        self.show_files()
+
+    def pick_file(self):
+        dlg = Gtk.FileDialog(title="Прикрепить файл")
+        dlg.open(self.window, None, self.file_ready)
+
+    def file_ready(self, dlg, result):
+        try:
+            file = dlg.open_finish(result)
+        except GLib.Error:
+            return
+        if not file.get_path():
+            self.window.toast("Выберите локальный файл")
+            return
+        path = Path(file.get_path())
+        try:
+            with path.open("rb") as stream:
+                data = stream.read(8 * 1024 * 1024 + 1)
+            item = {"name": path.name}
+            if data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")) or data[8:12] == b"WEBP":
+                if len(data) > 8 * 1024 * 1024:
+                    raise ValueError("Размер изображения ограничен 8 МБ")
+                item["image"] = base64.b64encode(data).decode("ascii")
+            else:
+                if len(data) > 256 * 1024:
+                    raise ValueError("Размер текстового файла ограничен 256 КБ")
+                if b"\x00" in data:
+                    raise ValueError("Поддерживаются текстовые файлы, PNG, JPEG и WebP")
+                item["text"] = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            self.window.toast("Нужен текст в UTF-8 или изображение PNG, JPEG, WebP")
+            return
+        except (ValueError, OSError) as exc:
+            self.window.toast(str(exc))
+            return
+        self.files.append(item)
+        self.show_files()
+
+
+def question(message, edit):
+    box = column(6, halign=END, css_classes=["question"], margin_start=36)
+    if message.get("workspace_name"):
+        folder = row(6)
+        folder.append(icon("folder"))
+        folder.append(truncated(message["workspace_name"], "caption", "heading"))
+        box.append(folder)
+    for file in message.get("files", []):
+        item = row(6)
+        item.append(icon("insert-image" if "image" in file else "mail-attachment"))
+        item.append(truncated(file["name"], "caption"))
+        box.append(item)
+    if message["content"]:
+        box.append(label(message["content"], "question-text", wrap=True,
+                         wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True, max_width_chars=60))
+    tools = row(2, halign=END)
+    if edit:
+        tools.append(button("document-edit", "Изменить запрос", edit, "flat", "compact"))
+    tools.append(copy_button(message["content"]))
+    box.append(tools)
+    return box
+
+
+def edit_preview(edits):
+    parts = []
+    for i, edit in enumerate(edits, 1):
+        title = f"Правка {i}"
+        if edit.get("replace_all"):
+            title += " · все совпадения"
+        elif "occurrence" in edit:
+            title += f" · совпадение №{edit['occurrence']}"
+        old = edit["old"].replace("\n", "\n− ")
+        new = edit["new"].replace("\n", "\n+ ")
+        parts.append(f"{title}\n− {old}\n+ {new}" if new else f"{title}\n− {old}")
+    preview = label("\n\n".join(parts), "monospace", "tool-preview", selectable=True,
+                    wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
+    return scroll(preview, min_content_height=100, max_content_height=320,
+                  overlay_scrolling=False, propagate_natural_height=True)
+
+
+def approval_card(job, decide):
+    request = job.pending
+    args = request.args
+    command = request.name == "run_command"
+    changes = request.name in ("create_file", "replace_text", "edit_file", "delete_file")
+    box = column(10, css_classes=["tool-card"])
+    heading = row(8)
+    heading.append(icon({"create_file": "document-new", "replace_text": "document-edit",
+                         "edit_file": "document-edit", "delete_file": "edit-delete", "run_command": "terminal",
+                         "read_file": "document-open", "list_directory": "folder"}[request.name]))
+    if command:
+        title = "Выполнить команду Bash?"
+    elif request.name == "edit_file":
+        title = f"Применить правки ({len(args['edits'])})?"
+    else:
+        title = agent.TOOLS[request.name][0] + "?"
+    heading.append(label(title, "heading", wrap=True))
+    box.append(heading)
+    location = job.workspace.display_path(args.get("path", "."))
+    if command:
+        location += " · " + shell.ENVIRONMENT
+    box.append(label(location, "monospace", selectable=True,
+                     wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR))
+    if command:
+        preview = label(args["command"], "monospace", "tool-preview", selectable=True, yalign=0,
+                        wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
+        box.append(scroll(preview, min_content_height=80, max_content_height=320,
+                          overlay_scrolling=False, propagate_natural_height=True))
+    elif request.name == "edit_file":
+        box.append(edit_preview(args["edits"]))
+    for key, title in (("content", "Содержимое"), ("old", "Найти"), ("new", "Заменить на")):
+        if key in args:
+            box.append(label(title, "caption", "heading"))
+            preview = label(args[key] or "〈пусто〉", "monospace", "tool-preview", selectable=True,
+                            wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
+            height = min(160, 42 + args[key].count("\n") * 22)
+            box.append(scroll(preview, min_content_height=height, max_content_height=180,
+                              overlay_scrolling=False, propagate_natural_height=True))
+    destination = job.body["model"] + " · " + job.chat["server"]
+    if job.cloud:
+        destination += " · Облако"
+    data = {"read_file": "содержимое файла", "list_directory": "список имён",
+            "run_command": "результат команды"}.get(request.name, "результат операции")
+    notice = f"Модель получит {data}: {destination}"
+    buttons = ("Отклонить", "Выполнить" if command else "Разрешить")
+    box.append(label(notice, "dim-label", "caption", wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR))
+    actions = row(8, halign=END)
+    for allowed, text in zip((False, True), buttons):
+        b = Gtk.Button(label=text)
+        if allowed:
+            b.add_css_class("destructive-action" if changes else "suggested-action")
+        b.connect("clicked", lambda _, value=allowed: decide(job, request, value))
+        actions.append(b)
+    box.append(actions)
+    return box
+
+
+class Answer(Gtk.Box):
+    def __init__(self, message, active, retry):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        head = row(9)
+        head.append(icon("logo", 30))
+        head.append(truncated(message["model"], "heading"))
+        self.append(head)
+        if message.get("actions"):
+            actions = column(6, css_classes=["tool-log"])
+            for entry in message["actions"]:
+                title = ("Команда Bash" if entry["name"] == "run_command" else
+                         f"{agent.TOOLS[entry['name']][0]} · {entry['path']}")
+                actions.append(label(f"{title} — {entry['status']}", "caption",
+                                     wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True))
+            self.append(actions)
+        self.thinking = label("", "dim-label", wrap=True, selectable=True, margin_top=8,
+                              wrap_mode=Pango.WrapMode.WORD_CHAR)
+        self.disclosure = Gtk.Expander(label="Рассуждения", child=self.thinking, visible=False)
+        self.append(self.disclosure)
+        self.body = Markdown()
+        self.append(self.body)
+        self.wait = row(8)
+        self.wait.append(Gtk.Spinner(spinning=active))
+        self.state = label("Готовлю ответ…", "dim-label")
+        self.wait.append(self.state)
+        self.wait.set_visible(active)
+        self.append(self.wait)
+        self.update(message)
+        if active:
+            return
+        if message.get("error"):
+            self.append(label(message["error"], "error", wrap=True, selectable=True,
+                              wrap_mode=Pango.WrapMode.WORD_CHAR))
+        actions = row(4)
+        if message["content"]:
+            actions.append(copy_button(message["content"]))
+        if retry:
+            actions.append(button("view-refresh", "Сгенерировать заново", retry, "flat", "compact"))
+        info = message.get("stats", "")
+        if message.get("stopped"):
+            info = "Генерация остановлена"
+        actions.append(label(info, "caption", "dim-label", margin_start=6))
+        self.append(actions)
+
+    def update(self, message):
+        thinking = message.get("thinking")
+        if thinking:
+            self.disclosure.set_visible(True)
+            self.thinking.set_text(thinking.strip())
+            self.state.set_text("Размышляю…")
+        text = message["content"]
+        self.body.set_visible(bool(text))
+        self.wait.set_visible(bool(self.wait.get_visible() and not text))
+        if text:
+            self.body.update(text)

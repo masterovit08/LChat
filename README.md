@@ -1,107 +1,134 @@
 # LChat
 
-Клиент Ollama для GNOME. Интерфейс на русском языке, GTK 4 и libadwaita. Сервер Ollama запускается отдельно.
+LChat is a native GNOME client for [Ollama](https://ollama.com/), built with GTK 4 and libadwaita. Chat with a local or remote model, attach files, and review proposed edits or Bash commands in the same window. Ollama runs separately.
 
-| Новый чат | Ответ с Markdown |
+| Start a chat | Read Markdown and highlighted code |
 | --- | --- |
-| [![Приветствие](docs/welcome.png)](docs/welcome.png) | [![Пример форматирования](docs/markdown.png)](docs/markdown.png) |
+| [![Welcome screen with four starter prompts](docs/welcome.png)](docs/welcome.png) | [![A Python example in a streamed reply](docs/markdown.png)](docs/markdown.png) |
+| **Choose agent tools** | **Follow a command in the terminal** |
+| [![Workspace, tool permissions and approval settings](docs/tools.png)](docs/tools.png) | [![Agent reply beside the command and its output](docs/agent-terminal.png)](docs/agent-terminal.png) |
 
-На снимках показан демонстрационный диалог.
+The screenshots show sample conversations in English.
 
-## Запуск в GNOME Builder
+## Switch the interface to English
 
-1. Откройте **папку проекта** с `meson.build` в GNOME Builder.
-2. Выберите конфигурацию Flatpak `io.github.ilrez.LChat.json`. Если Builder предложит установить GNOME SDK 51, подтвердите загрузку.
-3. Нажмите **Запустить** (`Ctrl+F5`). Для первой сборки нужен интернет: Builder скачает зависимости Markdown. Для общения с локальным сервером интернет не требуется.
+LChat starts in Russian. Press `Ctrl+,` to open [Settings](docs/palette.png). In the **first row**, select **English**, then click the colored button at the top right to apply the change.
 
-Для самостоятельной сборки с уже установленными GNOME Platform и SDK 51:
+You can switch between English and Russian at any time under **Settings → Appearance → Interface language**. The change takes effect immediately when you click **Apply** and is saved for future sessions. It leaves your messages, drafts, attachments and system prompt unchanged.
+
+## Build and run
+
+### GNOME Builder
+
+1. Open the project folder containing `meson.build` in GNOME Builder.
+2. Select the Flatpak configuration `io.github.ilrez.LChat.json`. Install GNOME SDK 51 if prompted.
+3. Click **Run** or press `Ctrl+F5`. The first build downloads the Markdown and syntax highlighting dependencies. Once built, LChat can talk to a local Ollama model offline.
+
+### Flatpak from the command line
+
+With `flatpak-builder`, GNOME Platform 51 and GNOME SDK 51 installed, run these commands from the project root:
 
 ```sh
 flatpak-builder --user --install --force-clean .flatpak io.github.ilrez.LChat.json
 flatpak run io.github.ilrez.LChat
 ```
 
-## Подключение
+## Connect to Ollama
 
-При запуске LChat запрашивает `GET /api/tags` на последнем использованном сервере. Первоначальный адрес — `http://127.0.0.1:11434`. Если выбор не сохранён, LChat предлагает первую локальную модель. Список можно обновить в меню модели над чатом.
+Start Ollama and make sure at least one model is available. LChat checks the last server you used, starting with `http://127.0.0.1:11434`. It requests `/api/tags` and selects the first local model if you haven't chosen one yet. Use the model menu above the chat to switch models or refresh the list.
 
-Для другого адреса нажмите **Ollama** внизу боковой панели или `Ctrl+L`. Введите, например, `http://192.168.1.10:11434`, нажмите **Проверить** и выберите модель из списка. Адрес сохранится после выбора. Поддерживаются HTTP, HTTPS и путь к прокси, например `https://example.org/ollama`. Авторизация с ключом или паролем не реализована.
+To connect to another server:
 
-LChat использует модели, уже доступные в Ollama. Скачивание и удаление весов выполняются на самом сервере. Модели, которые Ollama обозначает как удалённые, отмечены словом **Облако**. Выбор такой модели может привести к отправке данных за пределы локальной сети.
+1. Click **Ollama** at the bottom of the sidebar or press `Ctrl+L`.
+2. Enter an address such as `http://192.168.1.10:11434` or `https://example.org/ollama`.
+3. Click **Test connection**, then choose a model to save the address.
 
-## Агентский режим
+LChat supports HTTP, HTTPS and reverse proxy paths. It does not support passwords or API keys. Install and remove models on the Ollama server.
 
-1. Выберите модель и нажмите **Агент** рядом со скрепкой. Кнопка доступна, когда Ollama сообщает о поддержке `tools` в `/api/tags` или `/api/show`.
-2. Отметьте нужные [инструменты агента](docs/tools.png). При первом выборе LChat попросит указать рабочую папку и включит выбранный инструмент. Если сначала нажать **Выбрать папку…**, включатся просмотр папок, чтение, создание и правка файлов. Удаление файлов и команды Bash включаются отдельно.
-3. Опишите задачу, например: «Прочитай notes.txt и создай summary.md с кратким содержанием».
-4. Когда появится [карточка действия](docs/agent.png), нажмите **Разрешить** или **Отклонить**. Результат возвращается выбранной модели, после чего она может запросить следующее действие. `Esc` останавливает генерацию, но не отменяет уже выполненные изменения.
+**Check the Cloud label.** Even when the server address is local, a cloud model may send your messages, attachments and tool results outside your network.
 
-### Подтверждения
+## Chat and settings
 
-После выбора папки откройте **Агент → Запрашивать разрешение**. Настройка действует для текущей рабочей папки и модели. При выборе новой папки по умолчанию снова запрашивается разрешение на каждое действие.
+- **Replies:** Watch text stream in, stop generation, or switch chats while a reply is in progress. Edit your last message or regenerate the reply to replace the previous version.
+- **Markdown:** Read headings, lists, tasks, quotes, links and tables. Fenced code blocks with a language tag get syntax highlighting, including single-line examples. Inline code stays monochrome. Copy a code block or the entire Markdown reply. LChat displays HTML as text and does not fetch remote images.
+- **Attachments:** Add up to four files per message. Each file can be UTF-8 text up to 256 KiB or a PNG, JPEG or WebP image up to 8 MiB. Images require a vision model.
+- **History:** Search by title, rename or delete a chat, or export it to Markdown. Exports include attachment names and omit file contents.
+- **Appearance:** Choose a light, dark or system theme and one of nine accent colors, or use the system accent. Preview colors live, then click **Apply** to save. Closing Settings discards unapplied changes.
+- **Generation:** Temperature, context size and the system prompt apply to future requests across all chats.
 
-| Режим | Когда появляется карточка |
+## Agent mode
+
+1. Choose a model that supports tools. The **Agent** button beside the paperclip becomes available when Ollama reports the `tools` capability through `/api/tags` or `/api/show`.
+2. Open **Agent** and check the [tools](docs/tools.png) you want to enable. On the first selection, choose a workspace folder. If you start with **Choose folder…**, LChat enables listing, reading, creating and editing by default. File deletion and Bash commands require separate opt-in.
+3. Try a request such as “Read `notes.txt` and save a short summary in `summary.md`.”
+4. Review the [proposed action](docs/agent.png) and click **Allow** or **Deny**. The model receives the result and may request another action. There is no fixed action limit. Press `Esc` to stop the request. Completed changes remain on disk.
+
+### Approvals
+
+Open **Agent → Ask for approval** after choosing a workspace. The policy applies to the current workspace and model. Each new workspace starts with **Every action**.
+
+| Policy | When LChat asks for approval |
 | --- | --- |
-| Каждое действие | Перед каждым вызовом инструмента. Это начальная настройка. |
-| Запись и удаление файлов | Перед созданием, изменением и удалением файлов. Просмотр папок, чтение и простые команды вроде `ls`, `cat` и `pwd` выполняются автоматически. Для остальных команд Bash, включая составные команды и перенаправления, требуется подтверждение, поскольку они могут менять файлы. |
-| Только команды Bash | Перед запуском любой команды. Включённые файловые инструменты работают автоматически. |
-| Без подтверждений | Все включённые инструменты выполняются сразу, их результаты автоматически отправляются модели. |
+| Every action | Before each tool call. This is the default. |
+| File writes and deletions | Before creating, editing or deleting a file. Listing folders, reading files and recognized simple commands such as `ls`, `cat` and `pwd` run automatically. Other Bash commands, including compound commands and redirections, require approval. |
+| Bash commands only | Before every Bash command. Enabled file tools run automatically. |
+| Never | Enabled tools run immediately and send their results to the model. |
 
-Выбор режима не включает дополнительные инструменты. Разрешение на Bash даёт доступ к операциям оболочки независимо от переключателей файловых инструментов.
+Changing the policy does not enable any tools. **Bash commands can perform file operations even when the corresponding file tools are disabled.**
 
-В карточках отображается имя папки и относительный путь, например `Проект/src/main.py`. В Flatpak системный диалог даёт доступ к оригиналам через портал документов. Копия папки не создаётся.
+### File access and edits
 
-Число действий за запрос не ограничено. Доступны просмотр папки (до 200 имён), чтение, создание, редактирование и удаление текстовых файлов (UTF-8, до 64 КиБ на файл). Создание не перезаписывает существующий файл. Удаление безвозвратно и действует на один файл за вызов. Файловые инструменты не поддерживают скрытые пути, переходы через `..` и символьные ссылки.
+The approval card shows the workspace name and relative path, such as `Fieldnotes/summary.md`. Flatpak grants access to the original files through the document portal. Changes affect those files directly.
 
-**[Несколько правок в одном файле](docs/edits.png).** Агент может объединить изменения в один вызов `edit_file`. В карточке `−` обозначает удаляемый текст, `+` — добавляемый. Для повторяющегося фрагмента можно указать номер совпадения или заменить все совпадения. Места замен определяются по исходному тексту. Весь набор подтверждается один раз. Если какой-либо фрагмент не найден, неоднозначен или пересекается с другой правкой, файл остаётся без изменений, а агент получает номер проблемной правки.
+- Directory listings return up to 200 names. File tools work with UTF-8 text files up to 64 KiB. They reject hidden paths, `..` and symbolic links.
+- **Create files** never overwrites an existing file. **Delete files** permanently removes one file per call.
+- A single `edit_file` call can propose [several edits to one file](docs/edits.png). The preview marks removals with `−` and additions with `+`. For repeated text, the agent can select a particular occurrence or replace every match. LChat checks each edit against the original text. If a match is missing, ambiguous or overlaps another edit, the file stays unchanged and the agent receives the failing edit number.
 
-**Что передаётся модели:** при чтении — содержимое файла, при просмотре папки — имена, при записи — статус операции. Проверьте адрес сервера и пометку «Облако» до подтверждения. Результаты инструментов используются только при обработке текущего запроса. В истории остаются названия операций, относительные пути, статус и сообщения модели, которые могут содержать сведения из файлов.
+The model receives file contents on reads, names on directory listings, and operation results on writes. Raw tool results are used for the current request only. Saved chats include operation names, relative paths, statuses and model replies, which may quote file data.
 
-Повторное нажатие **Агент** позволяет сменить папку или отключить режим. При смене модели или открытии другого чата доступ для новых запросов сбрасывается. Если в предыдущем чате идёт генерация, вернитесь к нему для подтверждения. После перезапуска папку нужно выбрать заново.
+### Workspace context
 
-### Контекст рабочей папки
+In agent mode, LChat sends the current folder name and only the messages and attachments associated with that workspace in the current chat. Switch from folder A to folder B and the agent no longer receives A's history. Switch back to A to resume that conversation. All messages remain visible, with workspace names shown on agent requests.
 
-При включённом агенте LChat передаёт модели имя текущей папки и сообщения этого чата, относящиеся к ней. Например, после перехода из `Проект A` в `Проект B` агент не получает переписку и вложения проекта A. Вернувшись в A, можно продолжить работу с его историей. Все сообщения остаются видны в чате. У запросов агента есть подпись с именем папки.
+Messages without a workspace are excluded from agent requests. **With agent mode off, ordinary chat uses the full conversation history.** Changing the folder in the terminal header affects manual commands only. Use **Agent** to change the agent's workspace or disable agent mode.
 
-Сообщения без привязки к папке, в том числе из предыдущих версий, в контекст агента не входят. Обычный чат с выключенным агентом по-прежнему использует общую историю. Для переключения папки агента используйте меню **Агент**: смена папки в заголовке терминала действует только на ручные команды.
+Switching models or opening another chat resets workspace access for new requests. If a background chat needs approval, return to that chat to review it. Select the workspace again after restarting LChat.
 
-## Терминал и команды агента
+## Terminal
 
-- **Вручную:** нажмите значок терминала рядом с **Агент** или сочетание `` Ctrl+` ``. Справа откроется [чёрная панель терминала](docs/terminal.png). В узком окне она появится поверх чата. При первом запуске используется папка агента, если она выбрана. Чтобы сменить папку терминала, нажмите её имя в заголовке. Нажмите в любом месте рабочей области терминала, введите команду и нажмите `Enter`. Стрелками `↑` и `↓` можно листать команды. Скрытие панели сохраняет историю и не прерывает выполнение. Ручной терминал доступен без модели. LChat не отправляет эти команды и их вывод в чат.
-- **Через модель:** включите **Агент → Команды Bash** (по умолчанию выключено). Например, попросите «Выполни `wc -l *.py` и опиши результат». Если требуется подтверждение, нажмите **Выполнить** в [карточке команды](docs/command.png). Модель получает вывод, ошибки и код выхода. В журнале отображается статус без числового кода. Ответ модели может содержать текст команды или полученные данные.
+**Manual commands.** Click the terminal icon beside **Agent** or press `` Ctrl+` `` to open the [terminal panel](docs/terminal.png). It appears on the right, or over the chat in narrow windows. It starts in the agent workspace if one is selected. Click the folder name in the header to change directories. Click inside the panel, type a command and press `Enter`. Use `↑` and `↓` to browse command history. Hiding the panel keeps its history and leaves running commands active. Manual commands work without a model, and LChat does not send their input or output to the chat.
 
-При запуске команды агента [панель открывается автоматически](docs/agent-terminal.png). В ней видны рабочая папка, команда и поступающий вывод, включая ошибки. Команда выполняется один раз. Отклонённые команды не запускаются и не открывают панель. При смене папки агента свободный терминал переключается на неё. Если вы уже набрали ручную команду или она выполняется, её каталог сохраняется. Папка каждой команды агента указана в строке `[Агент · папка]`.
+**Agent commands.** Enable **Agent → Bash commands**, then try “Run `wc -l *.py` and summarize the result.” If prompted, review the [command](docs/command.png) and click **Run**. The [terminal opens automatically](docs/agent-terminal.png) and streams output and errors from that single execution. Denied commands never run or open the panel. The model receives the combined output and exit code. The chat log shows the status, and the reply may quote the command or its output.
 
-**Права доступа.** Рабочая папка задаёт начальный каталог Bash. Команды могут удалять файлы, обращаться к данным за пределами папки и самостоятельно передавать их по сети. При обычном запуске команды получают права вашего пользователя. В Flatpak доступны программы и разрешения песочницы LChat; установленные на хосте программы могут отсутствовать. `pwd` может показать технический путь портала.
+Each agent command shows its workspace in the prompt: `[Agent · folder]`. An idle terminal follows workspace changes unless you have a manual command typed or running.
 
-Каждая команда запускается в новой неинтерактивной оболочке без пользовательских файлов настройки. Для смены папки используйте, например, `cd src && ls`. Интерактивный ввод и полноэкранные приложения не поддерживаются. Лимиты на запуск: 8 КиБ текста команды, 120 секунд и 64 КиБ объединённого вывода и ошибок. При превышении времени или объёма вывода LChat останавливает группу процессов. Для ручной остановки нажмите **Стоп**. Это не отменяет сделанных изменений.
+**Permissions.** The workspace is Bash's starting directory. Commands may access files outside it, delete data or send information over the network. A native build runs commands with your user permissions. A Flatpak build uses the app's sandbox permissions and available programs. Host tools may be missing, and `pwd` may show a document portal path.
 
-## Чаты
+Each command starts a fresh, noninteractive Bash shell without user startup files. Use `cd src && ls` to change folders within a command. Interactive input and full-screen programs are unsupported. Each run is limited to 8 KiB of command text, 120 seconds and 64 KiB of combined output. LChat stops the process group if it exceeds the time or output limit. The **Stop** button also stops execution and leaves completed changes in place.
 
-- Потоковый ответ, остановка, повторная генерация и правка последнего запроса. При повторе предыдущий вариант заменяется. Чат можно переключить, пока идёт генерация.
-- Заголовки, списки, задачи, цитаты, ссылки и таблицы оформлены нейтрально. Отдельные блоки кода с указанным языком подсвечиваются даже в одну строку. Код внутри текста остаётся моноширинным без цветной подсветки. Кнопка в блоке копирует код, кнопка под ответом — исходный Markdown. HTML выводится текстом, внешние изображения из ответа не загружаются.
-- До четырёх вложений на запрос: текст UTF-8 до 256 КБ или PNG, JPEG, WebP до 8 МБ каждый. Для изображений нужна модель с поддержкой зрения.
-- Поиск по заголовкам, переименование, удаление и экспорт диалога в `.md`. Экспорт содержит имена вложений без их содержимого.
-- В разделе [Настройки → Оформление](docs/palette.png) доступны светлая, тёмная и системная темы, девять акцентных цветов и вариант «Как в системе». Изменения цвета видны сразу. Нажмите **Применить**, чтобы сохранить выбор, или закройте окно настроек для отмены.
-- Температура, размер контекста и системная инструкция применяются к следующим запросам во всех чатах.
+## Privacy and storage
 
-**Приватность.** История разделена по адресам. При отправке запроса выбранный сервер получает системную инструкцию, переписку и вложения в рамках текущего контекста. Используйте доверенные серверы и HTTPS для внешних адресов. Данные и настройки хранятся локально в SQLite без дополнительного шифрования:
+LChat keeps separate histories for each server address. The selected server receives the system prompt, conversation and attachments in the current context. Use servers you trust and HTTPS for remote connections.
 
-- Flatpak: `~/.var/app/io.github.ilrez.LChat/data/io.github.ilrez.LChat/lchat.db`
-- Обычный запуск: `$XDG_DATA_HOME/io.github.ilrez.LChat/lchat.db` (по умолчанию `~/.local/share/io.github.ilrez.LChat/lchat.db`).
+Chats and settings are stored locally in SQLite without additional encryption:
 
-| Действие | Клавиши |
+- **Flatpak:** `~/.var/app/io.github.ilrez.LChat/data/io.github.ilrez.LChat/lchat.db`
+- **Native:** `$XDG_DATA_HOME/io.github.ilrez.LChat/lchat.db`, usually `~/.local/share/io.github.ilrez.LChat/lchat.db`
+
+## Keyboard shortcuts
+
+| Action | Shortcut |
 | --- | --- |
-| Отправить / новая строка | `Enter` / `Shift+Enter` |
-| Остановить генерацию или отменить правку | `Esc` |
-| Новый чат / поиск | `Ctrl+N` / `Ctrl+F` |
-| Выбрать сервер / настройки | `Ctrl+L` / `Ctrl+,` |
-| Скрыть или показать историю | `F9` |
-| Скрыть или показать терминал | `` Ctrl+` `` |
+| Send / insert a new line | `Enter` / `Shift+Enter` |
+| Stop generation or cancel an edit | `Esc` |
+| New chat / search chats | `Ctrl+N` / `Ctrl+F` |
+| Choose a server / open Settings | `Ctrl+L` / `Ctrl+,` |
+| Toggle chat history | `F9` |
+| Toggle the terminal | `` Ctrl+` `` |
 
-## Разработка без Flatpak
+## Native development
 
-На машине с Python 3, PyGObject, GTK 4 и libadwaita (проверено на GTK 4.24 и libadwaita 1.10):
+Install Python 3, PyGObject, GTK 4 and libadwaita through your distribution. LChat has been tested with GTK 4.24 and libadwaita 1.10.
 
 ```sh
 python3 -m venv --system-site-packages .venv
@@ -109,7 +136,7 @@ python3 -m venv --system-site-packages .venv
 .venv/bin/python -m lchat.app
 ```
 
-Для тестов Ollama не требуется. Тестовый HTTP-сервер слушает только loopback. Тесты GTK используют временную базу и требуют графического сеанса.
+Tests use a local HTTP server bound to the loopback interface and do not require Ollama. The second command also runs the GTK tests, which use a temporary database and require a graphical session.
 
 ```sh
 .venv/bin/python -m unittest discover -s tests

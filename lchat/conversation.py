@@ -456,9 +456,9 @@ class Answer(Gtk.Box):
         self.append(actions)
 
     def add_thinking(self):
-        self.thinking = label("", "dim-label", wrap=True, selectable=True, margin_top=8,
+        self.thinking = label("", "thinking-text", "dim-label", wrap=True, selectable=True, margin_top=8,
                               wrap_mode=Pango.WrapMode.WORD_CHAR)
-        self.disclosure = Gtk.Expander(label=tr("Рассуждения"), child=self.thinking)
+        self.disclosure = Gtk.Expander(label=tr("Рассуждения"), child=self.thinking, expanded=True)
         self.flow.append(self.disclosure)
 
     def show_tool(self, entry):

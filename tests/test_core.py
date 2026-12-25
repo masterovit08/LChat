@@ -212,8 +212,13 @@ class TestTransport(unittest.TestCase):
         card = window.messages.get_last_child()
         entry = next(w for w in widgets(card) if isinstance(w, Gtk.Entry))
         self.assertEqual(entry.get_text(), "Custom format")
+        first = window.answer.disclosure
+        self.assertTrue(first.get_expanded())
+        first.set_expanded(False)
         entry.emit("activate")
         wait_until(lambda: job.pending)
+        self.assertFalse(first.get_expanded())
+        self.assertTrue(window.answer.disclosure.get_expanded())
         self.assertEqual(job.pending.args["question"], "Which language?")
         self.assertIn("Custom format", labels(window.answer.flow))
         card = window.messages.get_last_child()
@@ -234,11 +239,15 @@ class TestTransport(unittest.TestCase):
                    "Which format?", "Custom format", "Прочитать файл · notes — Выполнено",
                    "Checking the format.", "Which language?", "English", "Finished"]
         self.assertEqual([s for s in text if s in ordered], ordered)
-        self.assertEqual(sum(isinstance(w, Gtk.Expander) for w in widgets(flow)), 2)
+        expanders = [w for w in widgets(flow) if isinstance(w, Gtk.Expander)]
+        self.assertEqual(len(expanders), 2)
+        self.assertTrue(all(w.get_expanded() and w.get_child().has_css_class("thinking-text") for w in expanders))
         tool_labels = [w for w in widgets(flow) if w.has_css_class("tool-text")]
         self.assertEqual(len(tool_labels), 2)
         self.assertFalse(any(w.has_css_class("caption") for w in tool_labels))
         previous = Answer({k: v for k, v in saved.items() if k != "steps"}, False, None)
+        self.assertTrue(previous.disclosure.get_expanded())
+        self.assertTrue(previous.thinking.has_css_class("thinking-text"))
         self.assertIn("Прочитать файл · notes — Выполнено", labels(previous))
         exported = export_markdown(window.chat)
         self.assertIn("Which format?\n\n## Вы\n\nCustom format", exported)

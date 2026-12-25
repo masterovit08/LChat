@@ -88,6 +88,57 @@ class TestAgent(unittest.TestCase):
         self.assertNotEqual(self.workspace.key, agent.Workspace(other).key)
         self.assertEqual(self.workspace.key, agent.Workspace(self.root).key)
 
+    def test_full_storage_files_and_shell(self):
+        with self.assertRaises(ValueError):
+            agent.Workspace("/")
+        with self.assertRaises(ValueError):
+            agent.Workspace(self.root, full_access=True)
+        storage = agent.Workspace("/", full_access=True, enabled=agent.ALL_TOOLS)
+        self.assertNotEqual(storage.key, self.workspace.key)
+        self.assertEqual(storage.display_path(), "/")
+        self.assertEqual(shell.run(storage, "pwd", threading.Event())["output"], "/\n")
+        path = self.root.parent / ".outside"
+        create = call("create_file", str(path), content="one")
+        with self.assertRaises(agent.InvalidArguments):
+            self.workspace.execute(create)
+        storage.execute(create)
+        self.assertIn(path.name, storage.execute(call("list_directory", str(path.parent)))["entries"])
+        storage.execute(call("replace_text", str(path), old="one", new="two"))
+        self.assertEqual(storage.execute(call("read_file", str(path).lstrip("/")))["content"], "two")
+        self.assertEqual(path.read_text(), "two")
+        link = self.root / "link"
+        link.symlink_to(path)
+        with self.assertRaises(ValueError):
+            storage.execute(call("read_file", str(link)))
+        for invalid in ["/", ".", "//", "/tmp/../file", "~/../file"]:
+            with self.subTest(path=invalid), self.assertRaises(agent.InvalidArguments):
+                storage.execute(call("delete_file", invalid))
+        storage.execute(call("delete_file", str(path)))
+        self.assertFalse(path.exists())
+
+    def test_full_storage_approvals_and_context(self):
+        storage = agent.Workspace("/", full_access=True, enabled={"read_file"})
+        with self.assertRaises(ollama.OllamaError):
+            storage.execute(call("create_file", str(self.root / "blocked"), content=""))
+        stream = FakeStream([{"tool_calls": [call("read_file", "~/example.txt")]}], [{"content": "Done"}])
+        events = []
+
+        def deny(event):
+            events.append(event)
+            if isinstance(event, agent.Approval):
+                event.decide(False)
+
+        agent.run(stream, "", self.body, storage, deny)
+        absolute = str(Path.home() / "example.txt")
+        self.assertEqual([e.args["path"] for e in events if isinstance(e, agent.Approval)], [absolute])
+        self.assertEqual([e.entry["path"] for e in events if isinstance(e, agent.Report)], [absolute])
+        request = stream.requests[-1]
+        self.assertIn("denied", request["messages"][-1]["content"])
+        self.assertIn("Full storage", request["messages"][0]["content"])
+        self.assertNotIn(absolute, str(request))
+        self.assertEqual([item["function"]["name"] for item in request["tools"]], ["read_file"])
+        self.assertIn("Absolute", request["tools"][0]["function"]["parameters"]["properties"]["path"]["description"])
+
     def test_workspace_instructions_and_command_stream(self):
         workspace = agent.Workspace(self.root, enabled={"run_command"}, confirmation="never")
         command = "printf start; printf error >&2"

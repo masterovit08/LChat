@@ -112,7 +112,7 @@ class Composer(Gtk.Box):
     def update(self, *_):
         busy = self.window.busy
         self.placeholder.set_visible(self.buffer.get_char_count() == 0)
-        self.submit.set_sensitive(busy or (self.window.model in self.window.models
+        self.submit.set_sensitive(busy or (not self.window.pending_workspace and self.window.model in self.window.models
                                   and bool(self.value().strip() or self.files)))
         self.submit.set_tooltip_text(tr("Остановить") if busy else tr("Отправить (Enter)"))
         self.submit.set_icon_name("media-playback-stop-symbolic" if busy else "go-up-symbolic")
@@ -120,11 +120,15 @@ class Composer(Gtk.Box):
         info = self.window.models.get(self.window.model, {})
         supported = ollama.supports_tools(info)
         self.agent_button.set_sensitive(supported and not busy)
-        workspace = self.window.workspace
-        if workspace and workspace.enabled:
+        workspace = self.window.agent_settings
+        if self.window.pending_workspace:
+            self.agent_button.remove_css_class("enabled")
+            tip = tr("Проверка доступа…")
+            self.agent_label.set_text(tip)
+        elif workspace and workspace.enabled:
             self.agent_button.add_css_class("enabled")
-            self.agent_label.set_text(tr("Агент · ") + workspace.name)
-            tip = tr("Рабочая папка: {}\n").format(workspace.name)
+            self.agent_label.set_text(workspace.name if workspace.full_access else tr("Агент · ") + workspace.name)
+            tip = tr("Рабочая папка: {}\n").format("/" if workspace.full_access else workspace.name)
             tip += tr("Подтверждения: {}\n").format(tr(agent.CONFIRMATIONS[workspace.confirmation]))
             tip += tr("Нажмите, чтобы изменить настройки или отключить агента.")
         else:
@@ -213,8 +217,9 @@ def question(message, edit):
     box = column(6, halign=END, css_classes=["question"], margin_start=36)
     if message.get("workspace_name"):
         folder = row(6)
-        folder.append(icon("folder"))
-        folder.append(truncated(message["workspace_name"], "caption", "heading"))
+        full = message["workspace_name"] == "/"
+        folder.append(icon("drive-harddisk" if full else "folder"))
+        folder.append(truncated(tr("Всё хранилище") if full else message["workspace_name"], "caption", "heading"))
         box.append(folder)
     for file in message.get("files", []):
         item = row(6)
@@ -282,6 +287,8 @@ def approval_card(job, decide):
         location = str(job.workspace.host_root) + " · " + tr(shell.ENVIRONMENT)
         if "tab_id" in args:
             location += f" · #{args['tab_id']}"
+    if job.workspace.full_access:
+        box.append(label(tr("Всё хранилище"), "caption", "heading"))
     box.append(label(location, "monospace", selectable=True,
                      wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR))
     if command:

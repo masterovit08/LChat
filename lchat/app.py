@@ -84,6 +84,7 @@ class Window(Adw.ApplicationWindow):
         self.chat = None
         self.jobs = {}
         self.workspace = None
+        self.pending_workspace = None
         self.terminals = None
         self.sessions = {}
         self.drafts = {}
@@ -434,6 +435,7 @@ class Window(Adw.ApplicationWindow):
             return
         if self.model != name:
             self.workspace = None
+            self.pending_workspace = None
         self.store.select(self.server, name)
         self.model = self.chat["model"] = name
         if self.chat.get("id") and not self.busy:
@@ -454,6 +456,7 @@ class Window(Adw.ApplicationWindow):
             self.check_capabilities(self.models[self.model])
         if not self.busy and not ollama.supports_tools(self.models.get(self.model, {})):
             self.workspace = None
+            self.pending_workspace = None
         self.fill_picker()
         self.composer.update()
         if self.chat and not self.chat["messages"]:
@@ -486,21 +489,51 @@ class Window(Adw.ApplicationWindow):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def set_workspace(self, path, *, enabled=agent.DEFAULT_TOOLS):
+    @property
+    def agent_settings(self):
+        return self.pending_workspace or self.workspace
+
+    def set_workspace(self, path, *, enabled=agent.DEFAULT_TOOLS, full_access=False):
         if self.busy:
             return
         if path and not ollama.supports_tools(self.models.get(self.model, {})):
             self.toast(tr("Модель не поддерживает инструменты."))
             return
-        try:
-            self.workspace = agent.Workspace(path, enabled=enabled) if path else None
-        except (ValueError, OSError) as exc:
-            self.toast(tr(str(exc)))
+        self.workspace = None
+        self.pending_workspace = None
+        if not path:
+            self.composer.update()
             return
-        if self.terminal and self.workspace:
-            self.terminal.use_workspace(self.workspace, automatic=True)
+        # Portal mounts can block on filesystem and metadata requests. Permissions
+        # stay editable in the menu, but no request can use an unverified workspace.
+        pending = agent.WorkspaceSettings(path, enabled=enabled, full_access=full_access)
+        self.pending_workspace = pending
         self.composer.update()
-        return True
+
+        def ready(workspace, error):
+            if self.closing or self.pending_workspace is not pending:
+                return
+            self.pending_workspace = None
+            if error:
+                self.toast(tr(error))
+            else:
+                workspace.enabled = pending.enabled
+                workspace.confirmation = pending.confirmation
+                self.workspace = workspace
+                if self.terminal:
+                    self.terminal.use_workspace(workspace, automatic=True)
+            self.composer.agent_menu.refresh()
+            self.composer.update()
+
+        def worker():
+            try:
+                workspace = agent.Workspace(path, enabled=enabled, full_access=full_access)
+            except (ValueError, OSError, RuntimeError) as exc:
+                GLib.idle_add(ready, None, str(exc) or "Ошибка доступа к файлу")
+            else:
+                GLib.idle_add(ready, workspace, None)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def draft_key(self):
         return self.server, self.chat.get("id")
@@ -522,6 +555,7 @@ class Window(Adw.ApplicationWindow):
     def show_chat(self, chat):
         self.chat = chat
         self.model = chat["model"]
+        self.pending_workspace = None
         self.workspace = self.jobs[chat["id"]].workspace if self.busy else None
         text, files, self.editing = self.drafts.pop(self.draft_key(), ("", [], False))
         self.edit_bar.set_revealed(self.editing)
@@ -576,7 +610,7 @@ class Window(Adw.ApplicationWindow):
     def send(self):
         text = self.composer.value().strip()
         files = self.composer.files
-        if self.busy or self.model not in self.models or not (text or files):
+        if self.busy or self.pending_workspace or self.model not in self.models or not (text or files):
             return
         if self.editing:
             self.chat["messages"] = self.chat["messages"][:-2]
@@ -599,6 +633,8 @@ class Window(Adw.ApplicationWindow):
         self.composer.set_draft()
 
     def retry(self):
+        if self.pending_workspace:
+            return
         if self.model not in self.models:
             self.toast(tr("Сначала выберите доступную модель"))
             return
@@ -614,7 +650,7 @@ class Window(Adw.ApplicationWindow):
             workspace = None
         question = self.chat["messages"][-1]
         if workspace:
-            question.update(workspace_key=workspace.key, workspace_name=workspace.name)
+            question.update(workspace_key=workspace.key, workspace_name="/" if workspace.full_access else workspace.name)
         else:
             question.pop("workspace_key", None)
             question.pop("workspace_name", None)

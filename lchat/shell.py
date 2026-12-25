@@ -4,6 +4,7 @@ import atexit
 import os
 import selectors
 import signal
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -15,6 +16,38 @@ TIMEOUT = 120
 OUTPUT_LIMIT = 64 * 1024
 FLATPAK = os.path.exists("/.flatpak-info")
 ENVIRONMENT = "Bash · система"
+
+
+def _launcher_env():
+    return {key: os.environ[key] for key in ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "LANG")
+            if key in os.environ}
+
+
+def open_host_root():
+    """Borrow the host root for one operation in explicit full-storage mode."""
+    if not FLATPAK:
+        return os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    # Only the fixed helper runs on the host. Model arguments never reach it.
+    # All traversal and file operations use the same checked dir_fd code as a folder.
+    helper = ("import os,socket; fd=os.open('/',os.O_RDONLY|os.O_DIRECTORY); "
+              "socket.send_fds(socket.socket(fileno=0),[b'/'],[fd])")
+    args = ["/usr/bin/flatpak-spawn", "--host", "--watch-bus", "--clear-env", "--directory=/",
+            "/usr/bin/python3", "-I", "-S", "-c", helper]
+    receiver, sender = socket.socketpair()
+    with receiver, sender:
+        try:
+            result = subprocess.run(args, stdin=sender, env=_launcher_env(), timeout=10,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            raise ValueError("Не удалось открыть хранилище: превышено время ожидания.") from None
+        sender.close()
+        if result.returncode == 0:
+            receiver.settimeout(1)
+            _, fds, _, _ = socket.recv_fds(receiver, 1, 1)
+            if fds:
+                os.set_inheritable(fds[0], False)
+                return fds[0]
+    raise ValueError("Не удалось открыть хранилище. Проверьте доступ Flatpak к системе и наличие Python 3.9 или новее.")
 
 
 def host_path(root, fd):
@@ -57,9 +90,7 @@ def _launch(workspace, fd, command, system_path):
         args.extend([*bash, '[[ . -ef /proc/self/fd/0 ]] || '
                      '{ echo "Workspace does not match the host directory" >&2; exit 125; }\n'
                      'exec "$@" </dev/null', "lchat"])
-    launcher_env = {key: os.environ[key] for key in ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "LANG")
-                    if key in os.environ}
-    return subprocess.Popen([*args, *bash, command], env=launcher_env, **options)
+    return subprocess.Popen([*args, *bash, command], env=_launcher_env(), **options)
 
 
 def validate(command):

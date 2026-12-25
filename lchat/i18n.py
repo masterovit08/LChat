@@ -180,6 +180,19 @@ EN = {
     "Удаление файлов": "Delete files",
     "Инструменты агента": "Agent tools",
     "Рабочая папка": "Workspace",
+    "Всё хранилище": "All storage",
+    "Проверка доступа…": "Checking access…",
+    "Открыть доступ ко всему хранилищу?": "Allow access to all storage?",
+    "Выбранные инструменты будут работать со всеми файлами, доступными вашему пользователю. "
+    "Модель может получить личные данные и изменить файлы. "
+    "Для каждого действия снова потребуется подтверждение.":
+        "The selected tools will have access to files across your computer with your user permissions. "
+        "The model may receive private data and change files. Approval will reset to Every action.",
+    "Для доступа ко всему хранилищу выберите корень файловой системы.":
+        "Select the filesystem root for full storage access.",
+    "Не удалось открыть хранилище: превышено время ожидания.": "Timed out opening storage.",
+    "Не удалось открыть хранилище. Проверьте доступ Flatpak к системе и наличие Python 3.9 или новее.":
+        "Cannot open storage. Check Flatpak host access and make sure Python 3.9 or later is installed on the host.",
     "Запрашивать разрешение": "Ask for approval",
     "Отключить агента": "Disable agent",
     "Выбрать папку…": "Choose folder…",
@@ -256,6 +269,7 @@ EN = {
     "Слишком большой запрос инструмента.": "Tool request too large.",
     "Недопустимый путь. Укажите относительный путь внутри рабочей папки без «..».":
         "Invalid path. Use a relative path inside the workspace without “..” components.",
+    "Укажите полный путь без «..».": "Use an absolute path without “..” components.",
     "Для замены нужен непустой исходный текст.": "The text to replace cannot be empty.",
     "Выберите отдельную рабочую папку.": "Choose a dedicated workspace folder.",
     "Рабочая папка изменилась. Выберите её заново.": "The workspace has changed. Select it again.",

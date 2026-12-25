@@ -115,7 +115,7 @@ class TestTransport(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
     def test_chat_window(self):
-        from lchat import dialogs
+        from lchat import agent, dialogs
         from lchat.app import Application, Window
         from lchat.ui import Adw, Gdk, Gio, GLib, Gtk
 
@@ -183,23 +183,47 @@ class TestTransport(unittest.TestCase):
         self.assertTrue(window.chat["messages"][-1]["stopped"])
         wait_until(window.composer.agent_button.get_sensitive)
         menu = window.composer.agent_menu
+        button = window.composer.agent_button
         original = dialogs.choose_folder
+        workspace_type = agent.Workspace
+        release = threading.Event()
+
+        def slow_workspace(*args, **kwargs):
+            release.wait(5)
+            return workspace_type(*args, **kwargs)
+
+        agent.Workspace = slow_workspace
         dialogs.choose_folder = lambda parent, title, selected: selected(directory.name)
         try:
-            menu.popup()
+            button.popup()
             wait_until(menu.get_visible)
             menu.checks["terminal"].set_active(True)
-            self.assertEqual(window.workspace.enabled, {"run_command"})
+            self.assertFalse(menu.get_visible())
+            self.assertEqual(window.pending_workspace.enabled, {"run_command"})
+            window.composer.insert("Без инструментов")
+            self.assertFalse(window.composer.submit.get_sensitive())
+            window.send()
+            self.assertFalse(window.busy)
+            button.popup()
+            wait_until(menu.get_visible)
+            self.assertTrue(menu.footer.get_visible())
             menu.checks["terminal"].set_active(False)
-            self.assertFalse(window.workspace.enabled)
-            menu.popdown()
+            menu.confirmation.set_selected(1)
+            self.assertIsNone(window.workspace)
+            button.popdown()
         finally:
+            release.set()
+            agent.Workspace = workspace_type
             dialogs.choose_folder = original
-        window.composer.insert("Без инструментов")
+        wait_until(lambda: window.workspace)
+        self.assertFalse(window.workspace.enabled)
+        self.assertEqual(window.workspace.confirmation, "files")
+        self.assertTrue(window.composer.submit.get_sensitive())
         window.send()
         wait_until(lambda: not window.busy)
         self.assertNotIn("tools", self.httpd.body)
         window.set_workspace(directory.name)
+        wait_until(lambda: window.workspace)
         self.httpd.reply = (
             b'{"message":{"tool_calls":[{"function":{"name":"create_file",'
             b'"arguments":{"path":"result.txt","content":"approved"}}}]},"done":true}\n'
@@ -385,6 +409,7 @@ class TestTransport(unittest.TestCase):
         second = Path(directory.name) / Path(directory.name).name
         second.mkdir()
         window.set_workspace(second)
+        wait_until(lambda: window.workspace)
         self.assertEqual(terminal.workspace.root, second)
         window.composer.insert("Только во второй папке")
         window.send()
@@ -394,6 +419,7 @@ class TestTransport(unittest.TestCase):
         window.new_chat()
         window.open_chat(ident)
         window.set_workspace(directory.name)
+        wait_until(lambda: window.workspace)
         window.composer.insert("Возврат")
         window.send()
         wait_until(lambda: not window.busy)
@@ -413,6 +439,40 @@ class TestTransport(unittest.TestCase):
             dialog = window.get_visible_dialog()
             selector = next(w for w in widgets(dialog) if isinstance(w, Adw.ComboRow) and w.get_title() == title)
             return dialog, selector
+
+        def storage_dialog():
+            button.popup()
+            wait_until(menu.get_visible)
+            menu.storage_button.emit("clicked")
+            wait_until(window.get_visible_dialog)
+            return window.get_visible_dialog()
+
+        folder = window.workspace
+        folder.confirmation = "never"
+        dialog = storage_dialog()
+        dialog.close()
+        wait_until(lambda: not window.get_visible_dialog())
+        self.assertIs(window.workspace, folder)
+        self.assertEqual(folder.confirmation, "never")
+        dialog = storage_dialog()
+        allow = next(w for w in widgets(dialog) if isinstance(w, Gtk.Button) and w.get_label() == "Разрешить")
+        allow.emit("clicked")
+        wait_until(lambda: not window.get_visible_dialog() and window.workspace is not None)
+        self.assertTrue(window.workspace.full_access)
+        self.assertEqual(window.workspace.confirmation, "always")
+        self.assertEqual(window.workspace.enabled, folder.enabled)
+        self.assertEqual(window.composer.agent_label.get_text(), "Всё хранилище")
+        self.assertTrue(menu.storage_mark.get_visible())
+        window.composer.insert("Всё хранилище")
+        window.send()
+        wait_until(lambda: not window.busy)
+        self.assertEqual([m["content"] for m in self.httpd.body["messages"] if m["role"] == "user"],
+                         ["Всё хранилище"])
+        self.assertEqual(window.store.load(ident)["messages"][-2]["workspace_name"], "/")
+        window.set_workspace(directory.name)
+        wait_until(lambda: window.workspace)
+        self.assertEqual(window.workspace.key, folder.key)
+        self.assertFalse(menu.storage_mark.get_visible())
 
         workspace = window.workspace
         window.open_terminal(workspace)
@@ -443,6 +503,7 @@ class TestTransport(unittest.TestCase):
                 self.assertIn(f"Bash command · #{tab_id} — Completed", labels)
                 menu_labels = [w.get_text() for w in widgets(window.composer.agent_menu) if isinstance(w, Gtk.Label)]
                 self.assertIn("Edit files", menu_labels)
+                self.assertIn("All storage", menu_labels)
                 self.assertEqual(window.chat["messages"][-1]["stats"], "12 ток.  ·  7.5 ток./с")
         dialog, selector = language_dialog("Язык интерфейса")
         selector.set_selected(1)

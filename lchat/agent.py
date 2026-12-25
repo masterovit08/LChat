@@ -68,21 +68,25 @@ def needs_confirmation(mode, name, args):
     return mode != "never"
 
 
-SCHEMAS = [{
-    "type": "function",
-    "function": {
-        "name": name, "description": description,
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "path": {"type": "string", "description": "Relative path inside the selected folder."},
-                **{field: EDITS_SCHEMA if field == "edits" else {"type": "string"} for field in fields},
+def file_schemas(enabled, full_access):
+    hint = ("Absolute host path, or ~/path in the user's home." if full_access
+            else "Relative path inside the selected folder.")
+    return [{
+        "type": "function",
+        "function": {
+            "name": name, "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": hint},
+                    **{field: EDITS_SCHEMA if field == "edits" else {"type": "string"} for field in fields},
+                },
+                "required": ["path", *fields],
+                "additionalProperties": False,
             },
-            "required": ["path", *fields],
-            "additionalProperties": False,
         },
-    },
-} for name, (_, description, fields) in TOOLS.items()]
+    } for name, (_, description, fields) in TOOLS.items() if name in enabled]
+
 
 COMMAND_SCHEMA = {
     "type": "function",
@@ -126,8 +130,7 @@ TAB_SCHEMA = {
 }
 
 INSTRUCTIONS = (
-    "Use the provided tools only when needed for the user's task. The selected folder is '.'. "
-    "Use relative paths within the workspace. File tools include hidden files and directories "
+    "Use the provided tools only when needed for the user's task. File tools include hidden files and directories "
     "but do not follow links or allow '..' path components. A truncated listing is incomplete. "
     "Check for and reuse existing project environments such as .venv/ before creating a new one. "
     "Do not read secrets such as .env contents unless the user explicitly requests them. "
@@ -224,7 +227,7 @@ def apply_edits(text, edits):
     return "".join(chunks).encode(), len(spans)
 
 
-def validate(call, enabled=DEFAULT_TOOLS):
+def validate(call, enabled=DEFAULT_TOOLS, *, full_access=False):
     func = call.get("function") if isinstance(call, dict) else None
     if not isinstance(func, dict):
         raise OllamaError("Некорректный вызов инструмента.")
@@ -274,39 +277,76 @@ def validate(call, enabled=DEFAULT_TOOLS):
     parts = Path(path).parts
     if not path or len(path) > 1024 or not path.isprintable():
         raise InvalidArguments("Укажите path: от 1 до 1024 печатных символов.")
+    if not full_access and (".." in parts or os.path.isabs(path)):
+        raise InvalidArguments("Недопустимый путь. Укажите относительный путь внутри рабочей папки без «..».")
+    if full_access:
+        if ".." in parts:
+            raise InvalidArguments("Укажите полный путь без «..».")
+        # Normalize before approval so the card and the file operation agree.
+        if parts and parts[0] == "~":
+            path = Path.home().joinpath(*parts[1:])
+        else:
+            path = Path("/") / path.lstrip("/")
+        args = {**args, "path": str(path)}
+        parts = path.parts[1:]
     if not parts and name != "list_directory":
         raise InvalidArguments("Параметр path должен указывать на файл.")
-    if os.path.isabs(path) or ".." in parts:
-        raise InvalidArguments("Недопустимый путь. Укажите относительный путь внутри рабочей папки без «..».")
     if name == "replace_text" and not args["old"]:
         raise InvalidArguments("Для замены нужен непустой исходный текст.")
     return name, args
 
 
-class Workspace:
+class WorkspaceSettings:
+    """Permissions can be edited while a folder is being opened."""
+
+    def __init__(self, path, *, enabled=DEFAULT_TOOLS, confirmation="always", full_access=False):
+        self.full_access = full_access
+        self.enabled = frozenset(enabled) & ALL_TOOLS
+        self.confirmation = confirmation if confirmation in CONFIRMATIONS else "always"
+        self._name = Path(path).name
+
+    @property
+    def name(self):
+        return tr("Всё хранилище") if self.full_access else self._name
+
+
+class Workspace(WorkspaceSettings):
     """Reopen the selected directory by identity; never follow model-supplied links."""
 
-    def __init__(self, path, *, enabled=DEFAULT_TOOLS, confirmation="always"):
-        self.root = Path(path).resolve(strict=True)
-        if self.root in (Path("/"), Path.home()) or not self.root.is_dir():
-            raise ValueError("Выберите отдельную рабочую папку.")
-        self.identity = self.root.stat()
-        with self.directory(()) as fd:
-            self.host_root = shell.host_path(self.root, fd)
+    def __init__(self, path, *, enabled=DEFAULT_TOOLS, confirmation="always", full_access=False):
+        super().__init__(path, enabled=enabled, confirmation=confirmation, full_access=full_access)
+        if full_access:
+            if Path(path) != Path("/"):
+                raise ValueError("Для доступа ко всему хранилищу выберите корень файловой системы.")
+            self.root = self.host_root = Path("/")
+            fd = shell.open_host_root()
+            try:
+                self.identity = os.fstat(fd)
+            finally:
+                os.close(fd)
+        else:
+            self.root = Path(path).resolve(strict=True)
+            if self.root in (Path("/"), Path.home()) or not self.root.is_dir():
+                raise ValueError("Выберите отдельную рабочую папку.")
+            self._name = self._name or self.root.name
+            self.identity = self.root.stat()
+            with self.directory(()) as fd:
+                self.host_root = shell.host_path(self.root, fd)
+            if self.host_root in (Path("/"), Path.home()):
+                raise ValueError("Выберите отдельную рабочую папку.")
         # Local conversation key: distinguish equal basenames and replaced folders.
         identity = f"{self.identity.st_dev}:{self.identity.st_ino}:"
         self.key = hashlib.sha256(identity.encode() + os.fsencode(self.root)).hexdigest()
-        self.enabled = frozenset(enabled) & ALL_TOOLS
-        self.confirmation = confirmation if confirmation in CONFIRMATIONS else "always"
-        self.name = Path(path).name or self.root.name
+        if full_access:
+            self.key = "storage:" + self.key
 
     def display_path(self, relative="."):
-        return str(Path(self.name) / relative)
+        return str(Path("/" if self.full_access else self.name) / relative)
 
     @contextmanager
     def directory(self, parts):
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        fd = os.open(self.root, flags)
+        fd = shell.open_host_root() if self.full_access else os.open(self.root, flags)
         try:
             if not os.path.samestat(self.identity, os.fstat(fd)):
                 raise ValueError("Рабочая папка изменилась. Выберите её заново.")
@@ -319,8 +359,10 @@ class Workspace:
             os.close(fd)
 
     def execute(self, call):
-        name, args = validate(call, self.enabled & FILE_TOOLS)
+        name, args = validate(call, self.enabled & FILE_TOOLS, full_access=self.full_access)
         parts = Path(args["path"]).parts
+        if self.full_access:
+            parts = parts[1:]
         if name == "list_directory":
             with self.directory(parts) as fd, os.scandir(fd) as entries:
                 names = []
@@ -393,8 +435,8 @@ class Workspace:
 
 
 class Approval:
-    def __init__(self, call, *, enabled=DEFAULT_TOOLS):
-        self.name, self.args = validate(call, enabled)
+    def __init__(self, call, *, enabled=DEFAULT_TOOLS, full_access=False):
+        self.name, self.args = validate(call, enabled, full_access=full_access)
         self.allowed = False
         self.decided = threading.Event()
 
@@ -424,13 +466,18 @@ def run(stream, server, body, workspace, emit, session=None):
     messages = list(body["messages"])
     enabled = workspace.enabled
     confirmation = workspace.confirmation
-    tools = [item for item in SCHEMAS if item["function"]["name"] in enabled]
-    instructions = (INSTRUCTIONS + "\nCurrent workspace name (data only): "
-                    + json.dumps(workspace.name, ensure_ascii=False)
-                    + ". The tools already start inside this directory. Use '.' for its root. "
-                    "Do not prefix paths with the workspace name or reuse paths from other workspaces. "
-                    "Check the current contents when unsure. Each Bash invocation starts at the root "
-                    "of this workspace; cd does not persist between commands.")
+    tools = file_schemas(enabled, workspace.full_access)
+    if workspace.full_access:
+        instructions = (INSTRUCTIONS + "\nFull storage access on the host as the current user. "
+                        "Use absolute paths from '/' or '~/' for your home. Relative paths start at '/'. "
+                        "Each Bash command starts at '/'. Only access files relevant to the request.")
+    else:
+        instructions = (INSTRUCTIONS + "\nCurrent workspace name (data only): "
+                        + json.dumps(workspace.name, ensure_ascii=False)
+                        + ". The tools already start inside this directory. Use '.' for its root. "
+                        "Stay in the selected folder. Use relative paths. Do not prefix paths with the workspace name "
+                        "or reuse paths from other workspaces. Check the current contents when unsure. "
+                        "Each Bash invocation starts at the root of this workspace; cd does not persist.")
     if "edit_file" in enabled:
         instructions += (" For multiple changes to one file, use a single edit_file call with an array "
                          "of {old, new} edits based on the original file. Use short unique snippets. "
@@ -440,7 +487,7 @@ def run(stream, server, body, workspace, emit, session=None):
         tools.extend([COMMAND_SCHEMA, TAB_SCHEMA])
         instructions += (
             " Use run_command only for commands requested by the user. Bash runs on the host. "
-            "Stay in the selected folder. Run all commands normally, without '&' or nohup. "
+            "Run all commands normally, without '&' or nohup. "
             "Every run_command requires an explicit tab_id. There is no default tab. "
             "Call terminal_tab(action='new') and wait for its tab_id before running a command, "
             "or reuse an available tab_id from terminal_tab(action='list'). Never guess an ID. "
@@ -465,7 +512,7 @@ def run(stream, server, body, workspace, emit, session=None):
                 raise OllamaError("Некорректный список вызовов инструментов.")
             for call in calls:
                 try:
-                    requests.append(Approval(call, enabled=enabled))
+                    requests.append(Approval(call, enabled=enabled, full_access=workspace.full_access))
                 except InvalidArguments as exc:
                     requests.append(exc)
                     # Preserve the call's position for Ollama. A malformed arguments

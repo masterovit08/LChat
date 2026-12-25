@@ -137,6 +137,14 @@ class AgentMenu(Gtk.Popover):
         folder = Gtk.Button(child=line, css_classes=["flat", "tool-folder"], tooltip_text=tr("Рабочая папка"))
         folder.connect("clicked", lambda _: self.pick_folder())
         box.append(folder)
+        line = row(10)
+        line.append(icon("drive-harddisk"))
+        line.append(label(tr("Всё хранилище"), hexpand=True))
+        self.storage_mark = icon("object-select")
+        line.append(self.storage_mark)
+        self.storage_button = Gtk.Button(child=line, css_classes=["flat", "tool-folder"])
+        self.storage_button.connect("clicked", self.choose_storage)
+        box.append(self.storage_button)
         box.append(Gtk.Separator(margin_top=3, margin_bottom=3))
         for image, text, names in self.GROUPS:
             line = row(10, margin_start=8)
@@ -168,9 +176,12 @@ class AgentMenu(Gtk.Popover):
         self.connect("show", self.refresh)
 
     def refresh(self, *_):
-        workspace = self.window.workspace
+        workspace = self.window.agent_settings
         self.syncing = True
-        self.folder_name.set_text(workspace.name if workspace else tr("Выбрать папку…"))
+        full = bool(workspace and workspace.full_access)
+        self.storage_mark.set_visible(full)
+        self.storage_button.set_sensitive(not full)
+        self.folder_name.set_text(workspace.name if workspace and not full else tr("Выбрать папку…"))
         for image, _, names in self.GROUPS:
             self.checks[image].set_active(bool(workspace and names <= workspace.enabled))
         mode = workspace.confirmation if workspace else "always"
@@ -179,30 +190,54 @@ class AgentMenu(Gtk.Popover):
         self.syncing = False
 
     def change_confirmation(self, dropdown, *_):
-        if self.syncing or self.window.busy or not self.window.workspace:
+        if self.syncing or self.window.busy or not self.window.agent_settings:
             return
         index = dropdown.get_selected()
         if index < len(agent.CONFIRMATIONS):
-            self.window.workspace.confirmation = list(agent.CONFIRMATIONS)[index]
+            self.window.agent_settings.confirmation = list(agent.CONFIRMATIONS)[index]
             self.window.composer.update()
 
     def pick_folder(self, tools=None):
-        self.popdown()
         window = self.window
+        window.composer.agent_button.popdown()
         chat, model = window.chat, window.model
         if tools is None:
-            tools = window.workspace.enabled if window.workspace else agent.DEFAULT_TOOLS
+            tools = window.agent_settings.enabled if window.agent_settings else agent.DEFAULT_TOOLS
 
         def selected(path):
-            if window.chat is chat and window.model == model and window.set_workspace(path, enabled=tools):
-                self.popup()
+            if window.chat is chat and window.model == model and not window.closing:
+                window.set_workspace(path, enabled=tools)
 
         choose_folder(window, tr("Рабочая папка агента"), selected)
+
+    def choose_storage(self, *_):
+        window = self.window
+        window.composer.agent_button.popdown()
+        chat, model = window.chat, window.model
+        tools = window.agent_settings.enabled if window.agent_settings else agent.DEFAULT_TOOLS
+        dialog = Adw.AlertDialog(
+            heading=tr("Открыть доступ ко всему хранилищу?"),
+            body=tr("Выбранные инструменты будут работать со всеми файлами, доступными вашему пользователю. "
+                    "Модель может получить личные данные и изменить файлы. "
+                    "Для каждого действия снова потребуется подтверждение.")
+                 + f"\n\n{model} · {window.server}", body_use_markup=False)
+        dialog.add_response("cancel", tr("Отмена"))
+        dialog.add_response("allow", tr("Разрешить"))
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+        dialog.set_response_appearance("allow", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def response(_, choice):
+            if choice == "allow" and not window.closing and window.chat is chat and window.model == model:
+                window.set_workspace("/", full_access=True, enabled=tools)
+
+        dialog.connect("response", response)
+        dialog.present(window)
 
     def toggle(self, check, names):
         if self.syncing or self.window.busy:
             return
-        workspace = self.window.workspace
+        workspace = self.window.agent_settings
         if not workspace:
             self.pick_folder(names)
             return

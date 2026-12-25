@@ -59,11 +59,19 @@ LChat supports HTTP, HTTPS and reverse proxy paths. It does not support password
 ## Agent mode
 
 1. Choose a model that supports tools. The **Agent** button beside the paperclip becomes available when Ollama reports the `tools` capability through `/api/tags` or `/api/show`.
-2. Open **Agent** and check the [tools](docs/tools.png) you want to enable. On the first selection, choose a workspace folder. If you start with **Choose folder…**, LChat enables listing, reading, creating and editing by default. File deletion and Bash commands require separate opt-in.
+2. Open **Agent → Choose folder…** and select a workspace. You can reopen the [tools menu](docs/tools.png) and adjust permissions while LChat checks access. Sending becomes available when the check finishes. Listing, reading, creating and editing are enabled by default. File deletion and Bash commands require separate opt-in.
 3. Try a request such as “Read `notes.txt` and save a short summary in `summary.md`.”
 4. Review the [proposed action](docs/agent.png) and click **Allow** or **Deny**. The model receives the result and may request another action. Press `Esc` to stop the request. Completed changes remain on disk.
 
 If the model sends invalid arguments to an enabled tool, LChat skips that call and tells the model how to correct it. The chat log shows the tool name and reason, such as `run_command — Error: tab_id must be a positive integer without quotes.` The error entry omits argument values. A corrected call goes through the usual checks and approvals. LChat stops after three consecutive responses containing only invalid calls. Valid actions have no fixed count limit.
+
+### All storage
+
+Choose **Agent → All storage** and confirm the model and server shown in the warning. Enabled file tools can then access files across the computer with your user permissions. **This can expose personal files to the model.** Switching from a folder keeps your tool selection and resets approvals to **Every action**. Choose a folder again to limit file tools, or click **Disable agent**.
+
+In this mode, file tools accept absolute paths and `~/` for your home directory. Relative paths and Bash commands start at `/`. Approval cards show the full path. All storage has its own conversation context and agent terminal tabs, separate from individual folders.
+
+The Flatpak build uses its existing host process permission to run a fixed helper with `/usr/bin/python3` (Python 3.9 or later on the host). The helper opens the host filesystem root for one operation. It receives no model input. File tools work independently of the Bash toggle.
 
 ### Approvals
 
@@ -80,15 +88,15 @@ Changing the policy does not enable any tools. **Bash commands can perform file 
 
 ### File access and edits
 
-The approval card shows the workspace name and relative path, such as `Fieldnotes/summary.md`. Flatpak grants access to the original files through the document portal. Changes affect those files directly.
+In folder mode, the approval card shows the workspace name and relative path, such as `Fieldnotes/summary.md`. Flatpak grants access to the original files through the document portal. Changes affect those files directly.
 
 - Directory listings include hidden names such as `.venv/`, `.git/` and `.gitignore`. They return up to 200 names and flag incomplete results. The agent is instructed to check for existing project environments before creating one.
 - Hidden files follow the same tool permissions and approval policy as other files. **Reading `.env` can send secrets to the model.** Keep **Every action** enabled to review each read. Listing a directory shares names only.
-- File tools work with UTF-8 text files up to 64 KiB. They reject absolute paths, `..` path components and symbolic links.
+- File tools work with UTF-8 text files up to 64 KiB. They reject `..` path components and symbolic links in both modes. Folder mode also rejects absolute paths.
 - **Create files** never overwrites an existing file. **Delete files** permanently removes one file per call.
 - A single `edit_file` call can propose [several edits to one file](docs/edits.png). The preview marks removals with `−` and additions with `+`. For repeated text, the agent can select a particular occurrence or replace every match. LChat checks each edit against the original text. If a match is missing, ambiguous or overlaps another edit, the file stays unchanged and the agent receives the failing edit number.
 
-The model receives file contents on reads, names on directory listings, and operation results on writes. LChat does not automatically replay raw tool results in later requests. Saved chats include operation names, relative paths, tab numbers, statuses and model replies, which may quote file data.
+The model receives file contents on reads, names on directory listings, and operation results on writes. LChat does not automatically replay raw tool results in later requests. Saved chats include operation names, file paths (absolute in **All storage**), tab numbers, statuses and model replies, which may quote file data.
 
 ### Workspace context
 

@@ -347,7 +347,8 @@ class Terminal(Gtk.Box):
         self.console.add_controller(self.click)
         self.append(self.console)
         controls = row(8)
-        controls.append(label("$", "monospace"))
+        self.prompt = label("$", "monospace")
+        controls.append(self.prompt)
         self.entry = Gtk.Entry(hexpand=True, css_classes=["monospace"])
         self.action = button("media-playback-start", "", self.submit, "flat", "compact")
         self.entry.connect("activate", lambda _: self.submit())
@@ -395,6 +396,7 @@ class Terminal(Gtk.Box):
         self.page.set_loading(busy)
         self.action.set_icon_name("media-playback-stop-symbolic" if busy else "media-playback-start-symbolic")
         self.action.set_tooltip_text(tr("Остановить") if busy else tr("Выполнить"))
+        self.prompt.set_visible(not busy)
         self.entry.set_sensitive(not busy)
         if self is self.tabs.current:
             self.tabs.selected()

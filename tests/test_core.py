@@ -116,7 +116,7 @@ class TestTransport(unittest.TestCase):
     def test_chat_window(self):
         from lchat import dialogs
         from lchat.app import Application, Window
-        from lchat.ui import Gdk, Gio, GLib
+        from lchat.ui import Adw, Gdk, Gio, GLib, Gtk
 
         def wait_until(predicate):
             loop = GLib.MainLoop()
@@ -325,6 +325,54 @@ class TestTransport(unittest.TestCase):
         prompts = [m["content"] for m in self.httpd.body["messages"] if m["role"] == "user"]
         self.assertEqual(prompts, ["Создай файл", "Прочитай через Bash", "Измени два фрагмента", "Возврат"])
         self.assertNotIn("workspace_key", str(self.httpd.body))
+
+        def widgets(parent):
+            child = parent.get_first_child()
+            while child:
+                yield child
+                yield from widgets(child)
+                child = child.get_next_sibling()
+
+        def language_dialog(title):
+            dialogs.preferences(window)
+            dialog = window.get_visible_dialog()
+            selector = next(w for w in widgets(dialog) if isinstance(w, Adw.ComboRow) and w.get_title() == title)
+            return dialog, selector
+
+        workspace = window.workspace
+        window.open_terminal(workspace)
+        terminal.entry.set_text("ls")
+        files = [{"name": "заметки.txt", "text": "Новый чат"}]
+        window.composer.set_draft("Привет", files)
+        window.chat["messages"][-1]["stats"] = "12 ток.  ·  7.5 ток./с"
+        for title, index, button, expected in [
+                ("Язык интерфейса", 1, "Применить", "Agent"),
+                ("Interface language", 0, "Apply", "Агент")]:
+            dialog, selector = language_dialog(title)
+            selector.set_selected(index)
+            save = next(w for w in widgets(dialog) if isinstance(w, Gtk.Button) and w.get_label() == button)
+            save.emit("clicked")
+            wait_until(lambda: not window.get_visible_dialog())
+            self.assertEqual(window.composer.agent_label.get_text(), f"{expected} · {workspace.name}")
+            self.assertEqual(window.composer.value(), "Привет")
+            self.assertEqual(window.composer.files, files)
+            self.assertIs(window.workspace, workspace)
+            self.assertIs(window.terminal, terminal)
+            self.assertEqual(terminal.entry.get_text(), "ls")
+            self.assertEqual(window.chat["id"], ident)
+            if index == 1:
+                labels = [w.get_text() for w in widgets(window.messages) if isinstance(w, Gtk.Label)]
+                self.assertIn("12 tokens  ·  7.5 tokens/s", labels)
+                self.assertIn("Bash command — Completed", labels)
+                menu_labels = [w.get_text() for w in widgets(window.composer.agent_menu) if isinstance(w, Gtk.Label)]
+                self.assertIn("Edit files", menu_labels)
+                self.assertEqual(window.chat["messages"][-1]["stats"], "12 ток.  ·  7.5 ток./с")
+        dialog, selector = language_dialog("Язык интерфейса")
+        selector.set_selected(1)
+        dialog.close()
+        wait_until(lambda: not window.get_visible_dialog())
+        self.assertEqual(window.store.settings["language"], "ru")
+        self.assertEqual(window.composer.placeholder.get_text(), "Напишите сообщение…")
         window.select_model("a:1")
         self.assertIsNone(window.workspace)
         window.connect_server("http://other", {"c": {}}, "c")
@@ -333,6 +381,23 @@ class TestTransport(unittest.TestCase):
 
 
 class TestStore(unittest.TestCase):
+    def test_language_and_export(self):
+        from lchat.i18n import DEFAULT_LANGUAGE, set_language, tr
+        self.addCleanup(set_language, DEFAULT_LANGUAGE)
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(directory)
+            self.assertEqual(store.settings["language"], "ru")
+            store.preferences(language="en")
+            store.db.close()
+            store = Store(directory)
+            self.addCleanup(store.db.close)
+            self.assertEqual(store.settings["language"], "en")
+            set_language(store.settings["language"])
+            chat = {"title": "Мой чат", "messages": [
+                {"role": "user", "content": "Новый чат", "files": [{"name": "файл.txt"}]}]}
+            self.assertEqual(export_markdown(chat), "# Мой чат\n\n## You\n\nНовый чат\n\nAttachment: файл.txt\n")
+            self.assertEqual(tr(ollama.error_text(TimeoutError())), "The server timed out. Try again.")
+
     def test_persistence(self):
         with tempfile.TemporaryDirectory() as directory:
             store = Store(directory)

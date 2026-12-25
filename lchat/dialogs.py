@@ -1,5 +1,6 @@
 from threading import Event, Thread
 
+from .i18n import LANGUAGES, tr
 from . import agent, ollama, shell
 from .ui import (ACCENTS, Adw, Gdk, Gtk, GLib, Pango, CENTER, column, row, label, icon, button, scroll,
                  clear, truncated)
@@ -26,12 +27,12 @@ def model_row(name, data, selected, action):
         meta = [str(details[key]) for key in ("parameter_size", "quantization_level")
                 if details.get(key)]
     if ollama.supports_tools(data):
-        meta.insert(0, "Агент")
+        meta.insert(0, tr("Агент"))
     size = data.get("size")
     if ollama.is_cloud(data):
-        meta.insert(0, "Облако")
+        meta.insert(0, tr("Облако"))
     elif isinstance(size, (int, float)) and size > 0:
-        meta.append(f"{size / 1e9:.1f} ГБ")
+        meta.append(tr("{:.1f} ГБ").format(size / 1e9))
     text = column(2)
     text.append(truncated(name, "heading"))
     if meta:
@@ -48,10 +49,10 @@ def model_popup(window):
     popover = Gtk.Popover()
     box = column(5, width_request=292)
     heading = row(6)
-    heading.append(truncated("Модели Ollama", "heading"))
-    heading.append(button("view-refresh", "Обновить список", window.refresh))
+    heading.append(truncated(tr("Модели Ollama"), "heading"))
+    heading.append(button("view-refresh", tr("Обновить список"), window.refresh))
     box.append(heading)
-    search = Gtk.SearchEntry(placeholder_text="Найти модель")
+    search = Gtk.SearchEntry(placeholder_text=tr("Найти модель"))
     box.append(search)
     listing = column(2)
     box.append(scroll(listing, max_content_height=330, propagate_natural_height=True))
@@ -68,7 +69,7 @@ def model_popup(window):
             if query in name.casefold():
                 listing.append(model_row(name, info, window.model == name, choose))
         if not listing.get_first_child():
-            text = "Ничего не найдено" if query else window.status
+            text = tr("Ничего не найдено") if query else tr(window.status)
             listing.append(label(text, "dim-label", wrap=True, max_width_chars=32,
                                  margin_top=10, margin_bottom=10))
 
@@ -76,7 +77,7 @@ def model_popup(window):
         popover.popdown()
         servers(window)
 
-    manage_button = Gtk.Button(label="Серверы Ollama…", css_classes=["flat"])
+    manage_button = Gtk.Button(label=tr("Серверы Ollama…"), css_classes=["flat"])
     manage_button.connect("clicked", manage)
     box.append(manage_button)
     search.connect("search-changed", fill)
@@ -106,9 +107,9 @@ def choose_folder(window, title, callback):
         if path:
             callback(path)
         else:
-            window.toast("Выберите локальную папку.")
+            window.toast(tr("Выберите локальную папку."))
 
-    Gtk.FileDialog(title=title, accept_label="Выбрать").select_folder(window, None, selected)
+    Gtk.FileDialog(title=title, accept_label=tr("Выбрать")).select_folder(window, None, selected)
 
 
 class AgentMenu(Gtk.Popover):
@@ -127,32 +128,32 @@ class AgentMenu(Gtk.Popover):
         self.checks = {}
         self.syncing = False
         box = column(3, width_request=254)
-        box.append(label("Инструменты агента", "heading", margin_start=10, margin_top=6, margin_bottom=4))
+        box.append(label(tr("Инструменты агента"), "heading", margin_start=10, margin_top=6, margin_bottom=4))
         line = row(10)
         line.append(icon("folder"))
         self.folder_name = truncated("")
         line.append(self.folder_name)
         line.append(icon("pan-end"))
-        folder = Gtk.Button(child=line, css_classes=["flat", "tool-folder"], tooltip_text="Рабочая папка")
+        folder = Gtk.Button(child=line, css_classes=["flat", "tool-folder"], tooltip_text=tr("Рабочая папка"))
         folder.connect("clicked", lambda _: self.pick_folder())
         box.append(folder)
         box.append(Gtk.Separator(margin_top=3, margin_bottom=3))
         for image, text, names in self.GROUPS:
             line = row(10, margin_start=8)
             line.append(icon(image))
-            line.append(label(text))
+            line.append(label(tr(text)))
             check = Gtk.CheckButton(child=line, css_classes=["tool-choice"])
             check.connect("toggled", self.toggle, names)
             self.checks[image] = check
             box.append(check)
         self.footer = column(4)
         self.footer.append(Gtk.Separator(margin_top=3))
-        self.footer.append(label("Запрашивать разрешение", "caption", "heading",
+        self.footer.append(label(tr("Запрашивать разрешение"), "caption", "heading",
                                  margin_start=10, margin_top=5))
-        self.confirmation = Gtk.DropDown.new_from_strings(list(agent.CONFIRMATIONS.values()))
+        self.confirmation = Gtk.DropDown.new_from_strings([tr(s) for s in agent.CONFIRMATIONS.values()])
         self.confirmation.connect("notify::selected", self.change_confirmation)
         self.footer.append(self.confirmation)
-        off = Gtk.Button(label="Отключить агента", css_classes=["flat"])
+        off = Gtk.Button(label=tr("Отключить агента"), css_classes=["flat"])
         off.connect("clicked", self.disable)
         self.footer.append(off)
         box.append(self.footer)
@@ -163,7 +164,7 @@ class AgentMenu(Gtk.Popover):
     def refresh(self, *_):
         workspace = self.window.workspace
         self.syncing = True
-        self.folder_name.set_text(workspace.name if workspace else "Выбрать папку…")
+        self.folder_name.set_text(workspace.name if workspace else tr("Выбрать папку…"))
         for image, _, names in self.GROUPS:
             self.checks[image].set_active(bool(workspace and names <= workspace.enabled))
         mode = workspace.confirmation if workspace else "always"
@@ -190,7 +191,7 @@ class AgentMenu(Gtk.Popover):
             if window.chat is chat and window.model == model and window.set_workspace(path, enabled=tools):
                 self.popup()
 
-        choose_folder(window, "Рабочая папка агента", selected)
+        choose_folder(window, tr("Рабочая папка агента"), selected)
 
     def toggle(self, check, names):
         if self.syncing or self.window.busy:
@@ -226,16 +227,17 @@ class Terminal(Gtk.Box):
         self.pos = 0
         self.draft = ""
         header = Adw.HeaderBar()
-        header.pack_start(button("go-next", "Скрыть терминал (Ctrl+`)", window.toggle_terminal))
+        self.hide_button = button("go-next", "", window.toggle_terminal)
+        header.pack_start(self.hide_button)
         title = row(6)
         title.append(icon("terminal"))
         self.folder_name = truncated(workspace.name, "heading")
         self.folder_name.set_max_width_chars(24)
         title.append(self.folder_name)
-        self.folder = Gtk.Button(child=title, tooltip_text="Сменить папку", css_classes=["flat"])
+        self.folder = Gtk.Button(child=title, css_classes=["flat"])
         self.folder.connect("clicked", lambda _: window.choose_terminal_folder())
         header.set_title_widget(self.folder)
-        self.clear = button("edit-clear-all", "Очистить терминал", self.clear_output)
+        self.clear = button("edit-clear-all", "", self.clear_output)
         header.pack_end(self.clear)
         view.add_top_bar(header)
         body = column(2, margin_start=14, margin_end=12, margin_bottom=10, margin_top=8)
@@ -251,8 +253,9 @@ class Terminal(Gtk.Box):
         view.set_content(self.console)
         controls = row(8)
         controls.append(label("$", "monospace"))
-        self.entry = Gtk.Entry(hexpand=True, css_classes=["monospace"], tooltip_text=shell.ENVIRONMENT)
-        self.action = button("media-playback-start", "Выполнить", self.submit, "flat", "compact")
+        self.entry = Gtk.Entry(hexpand=True, css_classes=["monospace"])
+        self.action = button("media-playback-start", "", self.submit, "flat", "compact")
+        self.update_language()
         self.entry.connect("activate", lambda _: self.submit())
         keys = Gtk.EventControllerKey()
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -261,6 +264,13 @@ class Terminal(Gtk.Box):
         controls.append(self.entry)
         controls.append(self.action)
         body.append(controls)
+
+    def update_language(self):
+        self.hide_button.set_tooltip_text(tr("Скрыть терминал (Ctrl+`)"))
+        self.folder.set_tooltip_text(tr("Сменить папку"))
+        self.clear.set_tooltip_text(tr("Очистить терминал"))
+        self.entry.set_tooltip_text(tr(shell.ENVIRONMENT))
+        self.action.set_tooltip_text(tr("Остановить") if self.cancel else tr("Выполнить"))
 
     def use_workspace(self, workspace, *, automatic=False):
         if self.workspace.key == workspace.key or self.cancel:
@@ -302,7 +312,7 @@ class Terminal(Gtk.Box):
     def end_if_running(self, token):
         if token in self.running:
             _, text = self.running[token]
-            self.display(token, (text.rstrip("\n") + "\n" if text else "") + "Остановлено", True)
+            self.display(token, (text.rstrip("\n") + "\n" if text else "") + tr("Остановлено"), True)
 
     def focus_prompt(self, gesture, presses, x, y):
         # A selectable label takes focus and consumes the release. Let its press
@@ -355,7 +365,7 @@ class Terminal(Gtk.Box):
         self.entry.set_sensitive(False)
         self.entry.set_text("")
         self.action.set_icon_name("media-playback-stop-symbolic")
-        self.action.set_tooltip_text("Остановить")
+        self.action.set_tooltip_text(tr("Остановить"))
         self.begin(token, f"$ {command}")
 
         def display(text, done=False):
@@ -365,7 +375,7 @@ class Terminal(Gtk.Box):
             if done:
                 self.cancel = None
                 self.action.set_icon_name("media-playback-start-symbolic")
-                self.action.set_tooltip_text("Выполнить")
+                self.action.set_tooltip_text(tr("Выполнить"))
                 self.entry.set_sensitive(True)
                 if self.action.has_focus():
                     self.entry.grab_focus()
@@ -376,26 +386,26 @@ class Terminal(Gtk.Box):
                                    lambda text: GLib.idle_add(display, text))
                 text = shell.transcript(result)
             except (ValueError, OSError) as exc:
-                text = str(exc)
+                text = tr(str(exc))
             GLib.idle_add(display, text, True)
 
         Thread(target=worker, daemon=True).start()
 
 
 def servers(window):
-    dialog = Adw.Dialog(title="Серверы Ollama", content_width=470, content_height=530)
+    dialog = Adw.Dialog(title=tr("Серверы Ollama"), content_width=470, content_height=530)
     body, _ = dialog_body(dialog)
-    group = Adw.PreferencesGroup(title="Подключение")
-    address = Adw.EntryRow(title="Адрес сервера", text=window.server)
+    group = Adw.PreferencesGroup(title=tr("Подключение"))
+    address = Adw.EntryRow(title=tr("Адрес сервера"), text=window.server)
     group.add(address)
     body.append(group)
     saved = column(2)
     menu = Gtk.Popover(child=saved)
     switch = Gtk.MenuButton(icon_name="pan-down-symbolic", popover=menu, valign=CENTER,
-                            css_classes=["flat"], tooltip_text="Сохранённые адреса")
+                            css_classes=["flat"], tooltip_text=tr("Сохранённые адреса"))
     address.add_suffix(switch)
     line = row(10)
-    check = Gtk.Button(label="Проверить", css_classes=["suggested-action"], valign=CENTER)
+    check = Gtk.Button(label=tr("Проверить"), css_classes=["suggested-action"], valign=CENTER)
     spinner = Gtk.Spinner()
     status = label("", "dim-label", "caption", wrap=True, hexpand=True,
                    wrap_mode=Pango.WrapMode.WORD_CHAR)
@@ -403,7 +413,7 @@ def servers(window):
     line.append(spinner)
     line.append(status)
     body.append(line)
-    body.append(label("Выберите модель", "heading"))
+    body.append(label(tr("Выберите модель"), "heading"))
     listing = column(3)
     body.append(listing)
     revision = 0
@@ -414,13 +424,13 @@ def servers(window):
         clear(listing)
         check.set_sensitive(True)
         spinner.stop()
-        status.set_label("Проверьте адрес, чтобы увидеть доступные модели.")
+        status.set_label(tr("Проверьте адрес, чтобы увидеть доступные модели."))
 
     def show_results(server, data, error):
         spinner.stop()
         check.set_sensitive(True)
-        status.set_label(error or (f"Доступно моделей: {len(data)}" if data else
-                                   "На сервере нет моделей. Установите их в Ollama."))
+        unavailable = error or "На сервере нет моделей. Установите их в Ollama."
+        status.set_label(tr("Доступно моделей: {}").format(len(data)) if data else tr(unavailable))
 
         def choose(model):
             dialog.close()
@@ -430,12 +440,12 @@ def servers(window):
             selected = server == window.server and name == window.model
             listing.append(model_row(name, info, selected, choose))
         if not data and server in known and server != window.server:
-            history = Gtk.Button(label="Открыть сохранённые чаты", css_classes=["pill"],
+            history = Gtk.Button(label=tr("Открыть сохранённые чаты"), css_classes=["pill"],
                                  halign=CENTER, margin_top=16)
 
             def offline(_):
                 dialog.close()
-                window.connect_server(server, {}, known[server], status.get_text())
+                window.connect_server(server, {}, known[server], unavailable)
 
             history.connect("clicked", offline)
             listing.append(history)
@@ -445,12 +455,12 @@ def servers(window):
         try:
             server = ollama.normalize(address.get_text())
         except ValueError as exc:
-            status.set_label(str(exc))
+            status.set_label(tr(str(exc)))
             return
         ticket = revision
         spinner.start()
         check.set_sensitive(False)
-        status.set_label("Загрузка моделей…")
+        status.set_label(tr("Загрузка моделей…"))
 
         def ready(data, error):
             if ticket == revision:
@@ -482,8 +492,8 @@ def servers(window):
 def accent_picker(window):
     box = column(10, css_classes=["accent-picker"])
     heading = row(8)
-    heading.append(truncated("Акцентный цвет"))
-    current = label(ACCENTS[window.accent], "dim-label")
+    heading.append(truncated(tr("Акцентный цвет")))
+    current = label(tr(ACCENTS[window.accent]), "dim-label")
     heading.append(current)
     box.append(heading)
     palette = row(2, homogeneous=True)
@@ -491,11 +501,11 @@ def accent_picker(window):
 
     def preview(swatch, name):
         if swatch.get_active():
-            current.set_text(ACCENTS[name])
+            current.set_text(tr(ACCENTS[name]))
             window.set_accent(name)
 
     for name, title in ACCENTS.items():
-        swatch = Gtk.ToggleButton(child=icon("object-select"), tooltip_text=title,
+        swatch = Gtk.ToggleButton(child=icon("object-select"), tooltip_text=tr(title),
                                   halign=CENTER, css_classes=["swatch", "accent-" + name])
         if palette.get_first_child():
             swatch.set_group(palette.get_first_child())
@@ -506,31 +516,36 @@ def accent_picker(window):
 
 
 def preferences(window):
-    dialog = Adw.Dialog(title="Настройки", content_width=490, content_height=650)
+    dialog = Adw.Dialog(title=tr("Настройки"), content_width=490, content_height=710)
     body, header = dialog_body(dialog)
-    save = Gtk.Button(label="Применить", css_classes=["suggested-action"], valign=CENTER)
+    save = Gtk.Button(label=tr("Применить"), css_classes=["suggested-action"], valign=CENTER)
     header.pack_end(save)
     settings = window.store.settings
-    look = Adw.PreferencesGroup(title="Оформление")
-    theme = Adw.ComboRow(title="Тема", model=Gtk.StringList.new(["Как в системе", "Светлая", "Тёмная"]))
+    look = Adw.PreferencesGroup(title=tr("Оформление"))
+    languages = list(LANGUAGES)
+    language = Adw.ComboRow(title=tr("Язык интерфейса"), model=Gtk.StringList.new(list(LANGUAGES.values())))
+    language.set_selected(languages.index(settings["language"]))
+    look.add(language)
+    theme = Adw.ComboRow(title=tr("Тема"), model=Gtk.StringList.new(
+        [tr("Как в системе"), tr("Светлая"), tr("Тёмная")]))
     theme.set_selected(settings["theme"])
     look.add(theme)
     look.add(Adw.PreferencesRow(child=accent_picker(window), activatable=False, selectable=False))
     dialog.connect("closed", lambda _: window.set_accent(settings["accent"]))
     body.append(look)
-    group = Adw.PreferencesGroup(title="Генерация", description="Для всех следующих запросов")
+    group = Adw.PreferencesGroup(title=tr("Генерация"), description=tr("Для всех следующих запросов"))
     temp = Adw.SpinRow.new_with_range(0, 2, 0.1)
-    temp.set_title("Температура")
+    temp.set_title(tr("Температура"))
     temp.set_digits(1)
     temp.set_value(settings["temperature"])
     group.add(temp)
     sizes = [0, 2048, 4096, 8192, 16384, 32768, 65536, 131072]
-    context = Adw.ComboRow(title="Контекст, токенов", model=Gtk.StringList.new(
-        ["Как в Ollama"] + [str(x) for x in sizes[1:]]))
+    context = Adw.ComboRow(title=tr("Контекст, токенов"), model=Gtk.StringList.new(
+        [tr("Как в Ollama")] + [str(x) for x in sizes[1:]]))
     context.set_selected(sizes.index(settings["context"]))
     group.add(context)
     body.append(group)
-    body.append(label("Системная инструкция", "heading"))
+    body.append(label(tr("Системная инструкция"), "heading"))
     text = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, css_classes=["system-prompt"],
                         top_margin=12, bottom_margin=12, left_margin=12, right_margin=12)
     text.get_buffer().set_text(settings["system"])
@@ -538,11 +553,15 @@ def preferences(window):
 
     def apply(_):
         buf = text.get_buffer()
-        window.store.preferences(theme=theme.get_selected(), accent=window.accent,
+        code = languages[language.get_selected()]
+        changed = code != settings["language"]
+        window.store.preferences(theme=theme.get_selected(), accent=window.accent, language=code,
                                  system=buf.get_text(*buf.get_bounds(), False),
                                  temperature=round(temp.get_value(), 2), context=sizes[context.get_selected()])
         window.update_theme()
         dialog.close()
+        if changed:
+            window.update_language()
 
     save.connect("clicked", apply)
     dialog.present(window)

@@ -4,6 +4,7 @@ import threading
 from datetime import datetime, date
 from pathlib import Path
 
+from .i18n import set_language, tr
 from . import APP_ID, agent, dialogs, ollama
 from .conversation import Answer, Composer, approval_card, question, welcome
 from .store import Store, export_markdown
@@ -73,6 +74,7 @@ class Window(Adw.ApplicationWindow):
         super().__init__(application=app, title="LChat", default_width=1110, default_height=760,
                          width_request=360, height_request=450)
         self.store = Store(directory or Path(GLib.get_user_data_dir()) / APP_ID)
+        set_language(self.store.settings["language"])
         self.server = self.store.settings["server"]
         self.model = self.store.settings["models"].get(self.server, "")
         self.models = {}
@@ -125,6 +127,26 @@ class Window(Adw.ApplicationWindow):
         Adw.StyleManager.get_default().set_color_scheme(schemes[self.store.settings["theme"]])
         self.set_accent(self.store.settings["accent"])
 
+    def update_language(self):
+        """Rebuild translated controls without interrupting jobs or the terminal."""
+        set_language(self.store.settings["language"])
+        search, visible = self.search.get_text(), self.search.get_visible()
+        draft, files = self.composer.value(), self.composer.files
+        position = self.adjustment.get_value()
+        self.setup_sidebar()
+        self.search.set_visible(visible)
+        self.search.set_text(search)
+        self.setup_content()
+        self.composer.hint.set_visible(not self.split.get_collapsed())
+        self.composer.set_draft(draft, files)
+        self.edit_bar.set_revealed(self.editing)
+        if self.terminal:
+            self.terminal.update_language()
+        self.terminal_visibility()
+        self.render()
+        if not self.follow:
+            GLib.idle_add(self.adjustment.set_value, position)
+
     def set_accent(self, name):
         if name not in ACCENTS:
             name = "purple"
@@ -160,17 +182,17 @@ class Window(Adw.ApplicationWindow):
         brand.append(icon("logo", 32))
         brand.append(label("LChat", "brand"))
         header.pack_start(brand)
-        header.pack_end(button("system-search", "Поиск по чатам (Ctrl+F)", self.find))
+        header.pack_end(button("system-search", tr("Поиск по чатам (Ctrl+F)"), self.find))
         view.add_top_bar(header)
         box = column(10, margin_start=12, margin_end=12, margin_top=8, margin_bottom=12)
         add = row(8, halign=CENTER)
         add.append(icon("list-add"))
-        add.append(label("Новый чат", "heading"))
+        add.append(label(tr("Новый чат"), "heading"))
         new = Gtk.Button(child=add, css_classes=["new-chat", "suggested-action"],
-                         tooltip_text="Новый чат (Ctrl+N)")
+                         tooltip_text=tr("Новый чат (Ctrl+N)"))
         new.connect("clicked", lambda _: self.new_chat())
         box.append(new)
-        self.search = Gtk.SearchEntry(placeholder_text="Найти чат", visible=False)
+        self.search = Gtk.SearchEntry(placeholder_text=tr("Найти чат"), visible=False)
         self.search.connect("search-changed", lambda *_: self.history())
         self.search.connect("stop-search", lambda *_: self.find())
         box.append(self.search)
@@ -189,7 +211,7 @@ class Window(Adw.ApplicationWindow):
         self.host = Gtk.Button(child=server, css_classes=["flat", "host"])
         self.host.connect("clicked", lambda _: self.show_servers())
         footer.append(self.host)
-        footer.append(button("preferences-system", "Настройки (Ctrl+,)", lambda: dialogs.preferences(self)))
+        footer.append(button("preferences-system", tr("Настройки (Ctrl+,)"), lambda: dialogs.preferences(self)))
         box.append(footer)
         view.set_content(box)
         self.split.set_sidebar(view)
@@ -197,7 +219,7 @@ class Window(Adw.ApplicationWindow):
     def setup_content(self):
         view = Adw.ToolbarView()
         header = Adw.HeaderBar()
-        header.pack_start(button("sidebar-show", "Боковая панель (F9)", self.toggle_sidebar))
+        header.pack_start(button("sidebar-show", tr("Боковая панель (F9)"), self.toggle_sidebar))
         self.picker, self.fill_picker = dialogs.model_popup(self)
         self.model_label = truncated("", "heading")
         self.model_label.set_max_width_chars(32)
@@ -206,12 +228,12 @@ class Window(Adw.ApplicationWindow):
         header.set_title_widget(self.model_button)
         self.menu = Gtk.Popover()
         self.menu_button = Gtk.MenuButton(icon_name="view-more-symbolic", popover=self.menu,
-                                          tooltip_text="Меню чата")
+                                          tooltip_text=tr("Меню чата"))
         header.pack_end(self.menu_button)
-        header.pack_end(button("tune", "Параметры генерации", lambda: dialogs.preferences(self)))
+        header.pack_end(button("tune", tr("Параметры генерации"), lambda: dialogs.preferences(self)))
         view.add_top_bar(header)
         box = column()
-        self.banner = Adw.Banner(button_label="Серверы")
+        self.banner = Adw.Banner(button_label=tr("Серверы"))
         self.banner.connect("button-clicked", lambda _: self.show_servers())
         box.append(self.banner)
         self.messages = column(30, margin_top=18, margin_bottom=20, margin_start=20, margin_end=20)
@@ -222,7 +244,7 @@ class Window(Adw.ApplicationWindow):
         self.adjustment.connect("changed", self.size_changed)
         self.adjustment.connect("value-changed", self.position_changed)
         viewport = Gtk.Overlay(child=self.scroller)
-        self.jump = button("go-bottom", "К последнему сообщению", self.bottom, "circular", "jump")
+        self.jump = button("go-bottom", tr("К последнему сообщению"), self.bottom, "circular", "jump")
         self.jump.set_halign(CENTER)
         self.jump.set_valign(Gtk.Align.END)
         self.jump.set_margin_bottom(10)
@@ -231,7 +253,7 @@ class Window(Adw.ApplicationWindow):
         box.append(viewport)
         self.composer = Composer(self)
         bottom = column(6, margin_start=18, margin_end=18, margin_bottom=18, margin_top=8)
-        self.edit_bar = Adw.Banner(title="Изменение последнего запроса", button_label="Отмена")
+        self.edit_bar = Adw.Banner(title=tr("Изменение последнего запроса"), button_label=tr("Отмена"))
         self.edit_bar.connect("button-clicked", lambda *_: self.cancel_edit())
         bottom.append(self.edit_bar)
         bottom.append(self.composer)
@@ -243,13 +265,13 @@ class Window(Adw.ApplicationWindow):
         box = column(2, width_request=210)
         items = []
         if self.chat.get("id"):
-            items.extend([("document-edit", "Переименовать", self.rename),
-                          ("document-save-as", "Экспорт в Markdown", self.export),
-                          ("edit-delete", "Удалить чат", self.delete)])
-        items.extend([("terminal", "Терминал", self.toggle_terminal),
-                      ("computer", "Серверы Ollama", self.show_servers),
-                      ("preferences-system", "Настройки", lambda: dialogs.preferences(self)),
-                      ("help-about", "О приложении", self.about)])
+            items.extend([("document-edit", tr("Переименовать"), self.rename),
+                          ("document-save-as", tr("Экспорт в Markdown"), self.export),
+                          ("edit-delete", tr("Удалить чат"), self.delete)])
+        items.extend([("terminal", tr("Терминал"), self.toggle_terminal),
+                      ("computer", tr("Серверы Ollama"), self.show_servers),
+                      ("preferences-system", tr("Настройки"), lambda: dialogs.preferences(self)),
+                      ("help-about", tr("О приложении"), self.about)])
 
         def run(_, action):
             self.menu.popdown()
@@ -287,9 +309,9 @@ class Window(Adw.ApplicationWindow):
             try:
                 self.open_terminal(agent.Workspace(path, enabled=()))
             except (ValueError, OSError) as exc:
-                self.toast(str(exc))
+                self.toast(tr(str(exc)))
 
-        dialogs.choose_folder(self, "Рабочая папка терминала", selected)
+        dialogs.choose_folder(self, tr("Рабочая папка терминала"), selected)
 
     def open_terminal(self, workspace, *, automatic=False):
         if not self.terminal:
@@ -305,7 +327,7 @@ class Window(Adw.ApplicationWindow):
         if event.command is not None:
             folder = self.terminal.workspace if self.terminal and job.chat is not self.chat else job.workspace
             self.open_terminal(folder, automatic=True)
-            prompt = f"[Агент · {job.workspace.name}] $ {event.command}"
+            prompt = f"[{tr('Агент')} · {job.workspace.name}] $ {event.command}"
             self.terminal.begin(job, prompt)
         else:
             self.terminal.display(job, event.output, event.done)
@@ -313,7 +335,7 @@ class Window(Adw.ApplicationWindow):
     def terminal_visibility(self, *_):
         shown = self.pane.get_show_sidebar()
         self.composer.terminal_button.set_tooltip_text(
-            ("Скрыть терминал" if shown else "Открыть терминал") + " (Ctrl+`)")
+            tr("Скрыть терминал (Ctrl+`)") if shown else tr("Открыть терминал (Ctrl+`)"))
         if shown:
             self.composer.terminal_button.add_css_class("active")
         else:
@@ -337,7 +359,7 @@ class Window(Adw.ApplicationWindow):
             if query not in item["title"].casefold():
                 continue
             days = (date.today() - datetime.fromtimestamp(item["updated"]).date()).days
-            title = "Сегодня" if days <= 0 else "Вчера" if days == 1 else "Ранее"
+            title = tr("Сегодня") if days <= 0 else tr("Вчера") if days == 1 else tr("Ранее")
             if section != title:
                 self.recent.append(label(title, "section", "caption", "dim-label", "heading"))
                 section = title
@@ -355,7 +377,7 @@ class Window(Adw.ApplicationWindow):
             b.connect("clicked", lambda _, ident=item["id"]: self.open_chat(ident))
             self.recent.append(b)
         if not section:
-            self.recent.append(label("Ничего не найдено" if query else "Здесь появятся ваши чаты",
+            self.recent.append(label(tr("Ничего не найдено") if query else tr("Здесь появятся ваши чаты"),
                                      "dim-label", "caption", halign=CENTER, margin_top=22))
 
     def show_servers(self):
@@ -387,7 +409,7 @@ class Window(Adw.ApplicationWindow):
 
     def connect_server(self, server, models, model, error=""):
         if self.busy and server == self.server:
-            self.toast("Дождитесь ответа или остановите генерацию перед сменой модели.")
+            self.toast(tr("Дождитесь ответа или остановите генерацию перед сменой модели."))
             return
         self.request_id += 1
         self.loading = False
@@ -416,12 +438,12 @@ class Window(Adw.ApplicationWindow):
     def connection_ui(self):
         valid = self.model in self.models
         self.address.set_label(self.server.split("://", 1)[-1])
-        self.host.set_tooltip_text(self.server + "\n" + self.status)
+        self.host.set_tooltip_text(self.server + "\n" + tr(self.status))
         self.dot.set_css_classes(["status-dot", "checking" if self.loading else
                                   "online" if self.models else "offline"])
         cloud = valid and ollama.is_cloud(self.models[self.model])
-        self.model_label.set_text(self.model + (" · Облако" if cloud else "") if valid else "Выбрать модель")
-        self.model_button.set_tooltip_text(self.model if valid else self.status)
+        self.model_label.set_text(self.model + (tr(" · Облако") if cloud else "") if valid else tr("Выбрать модель"))
+        self.model_button.set_tooltip_text(self.model if valid else tr(self.status))
         self.model_button.set_sensitive(not self.busy)
         if valid:
             self.check_capabilities(self.models[self.model])
@@ -434,7 +456,7 @@ class Window(Adw.ApplicationWindow):
             intro = welcome(self)
             intro.set_vexpand(True)
             self.page.append(intro)
-        self.banner.set_title("Выберите доступную модель" if self.models else self.status)
+        self.banner.set_title(tr("Выберите доступную модель") if self.models else tr(self.status))
         self.banner.set_revealed(not valid and not self.loading and bool(self.chat["messages"]))
 
     def check_capabilities(self, info):
@@ -463,12 +485,12 @@ class Window(Adw.ApplicationWindow):
         if self.busy:
             return
         if path and not ollama.supports_tools(self.models.get(self.model, {})):
-            self.toast("Модель не поддерживает инструменты.")
+            self.toast(tr("Модель не поддерживает инструменты."))
             return
         try:
             self.workspace = agent.Workspace(path, enabled=enabled) if path else None
         except (ValueError, OSError) as exc:
-            self.toast(str(exc))
+            self.toast(tr(str(exc)))
             return
         if self.terminal and self.workspace:
             self.terminal.use_workspace(self.workspace, automatic=True)
@@ -528,7 +550,7 @@ class Window(Adw.ApplicationWindow):
                     self.messages.append(approval_card(job, self.decide))
                 elif job.command_running:
                     self.answer.wait.set_visible(True)
-                    self.answer.state.set_text("Выполняется команда Bash…")
+                    self.answer.state.set_text(tr("Выполняется команда Bash…"))
         self.connection_ui()
         self.menu_items()
         self.history()
@@ -573,7 +595,7 @@ class Window(Adw.ApplicationWindow):
 
     def retry(self):
         if self.model not in self.models:
-            self.toast("Сначала выберите доступную модель")
+            self.toast(tr("Сначала выберите доступную модель"))
             return
         if self.editing:
             self.cancel_edit()
@@ -624,7 +646,7 @@ class Window(Adw.ApplicationWindow):
                     GLib.idle_add(self.bottom)
             elif job.pending:
                 self.history()
-                self.toast("Требуется подтверждение: " + job.chat["title"])
+                self.toast(tr("Требуется подтверждение: ") + job.chat["title"])
         elif job.chat is self.chat:
             self.answer.update(job.chat["messages"][-1])
         return True
@@ -663,9 +685,9 @@ class Window(Adw.ApplicationWindow):
 
     def rename(self):
         entry = Gtk.Entry(text=self.chat["title"], activates_default=True, max_length=120)
-        dialog = Adw.AlertDialog(heading="Название чата", extra_child=entry)
-        dialog.add_response("cancel", "Отмена")
-        dialog.add_response("save", "Сохранить")
+        dialog = Adw.AlertDialog(heading=tr("Название чата"), extra_child=entry)
+        dialog.add_response("cancel", tr("Отмена"))
+        dialog.add_response("save", tr("Сохранить"))
         dialog.set_default_response("save")
         dialog.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
 
@@ -680,9 +702,9 @@ class Window(Adw.ApplicationWindow):
         entry.grab_focus()
 
     def delete(self):
-        dialog = Adw.AlertDialog(heading="Удалить чат?", body=self.chat["title"], body_use_markup=False)
-        dialog.add_response("cancel", "Отмена")
-        dialog.add_response("delete", "Удалить")
+        dialog = Adw.AlertDialog(heading=tr("Удалить чат?"), body=self.chat["title"], body_use_markup=False)
+        dialog.add_response("cancel", tr("Отмена"))
+        dialog.add_response("delete", tr("Удалить"))
         dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
 
         def response(_, choice):
@@ -697,7 +719,7 @@ class Window(Adw.ApplicationWindow):
         dialog.present(self)
 
     def export(self):
-        dialog = Gtk.FileDialog(title="Экспорт в Markdown", initial_name="LChat.md")
+        dialog = Gtk.FileDialog(title=tr("Экспорт в Markdown"), initial_name="LChat.md")
         text = export_markdown(self.chat)
 
         def save(dlg, result):
@@ -707,7 +729,7 @@ class Window(Adw.ApplicationWindow):
                 return
             try:
                 file.replace_contents(text.encode(), None, False, Gio.FileCreateFlags.NONE, None)
-                self.toast("Чат сохранён")
+                self.toast(tr("Чат сохранён"))
             except GLib.Error as exc:
                 self.toast(exc.message)
 
@@ -715,7 +737,7 @@ class Window(Adw.ApplicationWindow):
 
     def about(self):
         Adw.AboutDialog(application_name="LChat", application_icon=APP_ID, version="0.1.0",
-                        comments="Чат с моделями Ollama").present(self)
+                        comments=tr("Чат с моделями Ollama")).present(self)
 
     def close_window(self, *_):
         if self.closing:

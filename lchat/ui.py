@@ -6,6 +6,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
+from .i18n import tr
 from . import APP_ID
 
 ART = Path(__file__).parent / "art"
@@ -72,5 +73,5 @@ def clipboard(widget, text):
 
 
 def copy_button(text):
-    b = button("edit-copy", "Копировать", lambda: clipboard(b, text), "flat", "compact")
+    b = button("edit-copy", tr("Копировать"), lambda: clipboard(b, text), "flat", "compact")
     return b

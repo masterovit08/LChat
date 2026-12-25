@@ -3,6 +3,7 @@ import sqlite3
 import time
 from pathlib import Path
 
+from .i18n import DEFAULT_LANGUAGE, LANGUAGES, tr
 from .ollama import DEFAULT_SERVER
 
 
@@ -21,9 +22,11 @@ class Store:
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
         """)
         self.settings = dict(server=DEFAULT_SERVER, models={}, temperature=0.7,
-                             system="", context=0, theme=0, accent="purple")
+                             system="", context=0, theme=0, accent="purple", language=DEFAULT_LANGUAGE)
         for row in self.db.execute("SELECT * FROM settings"):
             self.settings[row["key"]] = json.loads(row["value"])
+        if self.settings["language"] not in LANGUAGES:
+            self.settings["language"] = DEFAULT_LANGUAGE
 
     def preferences(self, **kwargs):
         with self.db:
@@ -67,8 +70,8 @@ class Store:
 def export_markdown(chat):
     lines = ["# " + chat["title"]]
     for msg in chat["messages"]:
-        lines.append("## " + (msg.get("model") or "Вы"))
+        lines.append("## " + (msg.get("model") or tr("Вы")))
         lines.append(msg["content"])
         for file in msg.get("files", []):
-            lines.append("Вложение: " + file["name"])
+            lines.append(tr("Вложение: ") + file["name"])
     return "\n\n".join(lines) + "\n"

@@ -7,6 +7,8 @@ import signal
 import subprocess
 import time
 
+from .i18n import tr
+
 
 TIMEOUT = 120
 OUTPUT_LIMIT = 64 * 1024
@@ -41,10 +43,10 @@ def status(result):
 
 def transcript(result):
     if result is None:
-        return "Остановлено"
+        return tr("Остановлено")
     text = result["output"].rstrip("\n")
     if result.get("stopped"):
-        text = (text + "\n" if text else "") + result["stopped"]
+        text = (text + "\n" if text else "") + tr(result["stopped"])
     return text
 
 

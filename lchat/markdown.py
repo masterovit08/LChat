@@ -10,6 +10,7 @@ from pygments.lexers import get_lexer_by_name
 from pygments.token import Comment, Generic, Keyword, Name, Number, Operator, Punctuation, String, Text
 from pygments.util import ClassNotFound
 
+from .i18n import tr
 from .ui import Gtk, Pango, START, label, column, row, copy_button, truncated
 
 parse = mistune.create_markdown(
@@ -47,7 +48,7 @@ def inline(tokens):
             if safe_link(url):
                 content = f'<a href="{html.escape(url)}">{content}</a>'
         elif kind == "image":
-            content = f"<i>[{content or 'изображение'}]</i>"
+            content = f"<i>[{content or tr('изображение')}]</i>"
         elif kind in ("linebreak", "softbreak"):
             content = "\n"
         result.append(content)
@@ -129,7 +130,7 @@ def code_block(token):
     language = info[0] if info else ""
     frame = column(css_classes=["code-frame"], overflow=Gtk.Overflow.HIDDEN)
     bar = row(css_classes=["code-header"])
-    bar.append(truncated(language or "Код", "caption", "heading"))
+    bar.append(truncated(language or tr("Код"), "caption", "heading"))
     bar.append(copy_button(code))
     frame.append(bar)
     frame.append(horizontal(rich(highlight(code, language), "code-body", wrap=False)))

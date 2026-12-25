@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import shell
+from .i18n import tr
 from .ollama import OllamaError
 
 
@@ -109,7 +110,7 @@ def validate_edits(edits):
                 or not edit["old"] or type(edit.get("occurrence", 1)) is not int
                 or edit.get("occurrence", 1) < 1 or not isinstance(edit.get("replace_all", False), bool)
                 or ("occurrence" in edit and edit.get("replace_all"))):
-            raise OllamaError(f"Некорректная правка №{i}.")
+            raise OllamaError(tr("Некорректная правка №{}.").format(i))
     if any(sum(len(e[k].encode()) for e in edits) > MAX_BYTES for k in ("old", "new")):
         raise OllamaError("Объём правок превышает размер файла в 64 КиБ.")
 
@@ -128,12 +129,12 @@ def apply_edits(text, edits):
         occurrence = edit.get("occurrence")
         count = text.count(old)
         if not count or (occurrence and occurrence > count):
-            raise ValueError(f"Правка №{i}: совпадение не найдено. Файл не изменён.")
+            raise ValueError(tr("Правка №{}: совпадение не найдено. Файл не изменён.").format(i))
         if count > 1 and not occurrence and not edit.get("replace_all"):
-            raise ValueError(f"Правка №{i}: совпадений: {count}. Уточните old, occurrence или replace_all.")
+            raise ValueError(tr("Правка №{}: совпадений: {}. Уточните old, occurrence или replace_all.").format(i, count))
         remaining -= len(old) * (1 if occurrence else count)
         if remaining < 0:
-            raise ValueError(f"Правка №{i} пересекается с другой правкой. Файл не изменён.")
+            raise ValueError(tr("Правка №{} пересекается с другой правкой. Файл не изменён.").format(i))
         start = 0
         delta = len(new.encode()) - len(old.encode())
         for n in range(1, (occurrence or count) + 1):
@@ -148,7 +149,7 @@ def apply_edits(text, edits):
     cursor = 0
     for pos, end, i, new in sorted(spans):
         if pos < cursor:
-            raise ValueError(f"Правка №{i} пересекается с другой правкой. Файл не изменён.")
+            raise ValueError(tr("Правка №{} пересекается с другой правкой. Файл не изменён.").format(i))
         chunks.extend((text[cursor:pos], new))
         cursor = end
     chunks.append(text[cursor:])
@@ -334,7 +335,7 @@ def run_command(workspace, command, cancelled, emit, system_path):
         result = shell.run(workspace, command, cancelled,
                            progress=lambda text: emit(CommandEvent(output=text)), system_path=system_path)
     except (OSError, ValueError) as exc:
-        emit(CommandEvent(output=str(exc), done=True))
+        emit(CommandEvent(output=tr(str(exc)), done=True))
         raise
     emit(CommandEvent(output=shell.transcript(result), done=True))
     return result

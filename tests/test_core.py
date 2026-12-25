@@ -268,25 +268,52 @@ class TestTransport(unittest.TestCase):
         self.httpd.reply = b'{"message":{"content":"OK"},"done":true}\n'
         window.messages.get_last_child().get_last_child().get_last_child().emit("clicked")
         wait_until(lambda: not window.busy)
-        self.assertEqual(json.loads(self.httpd.body["messages"][-1]["content"]),
-                         {"output": "approved", "exit_code": 0})
+        result = json.loads(self.httpd.body["messages"][-1]["content"])
+        tab_id = result["tab_id"]
+        self.assertEqual(result, {"output": "approved", "exit_code": 0, "running": False, "tab_id": tab_id})
         self.assertNotIn("local only", str(self.httpd.body))
         self.assertTrue(window.pane.get_show_sidebar())
-        self.assertIn(f"[Агент · {window.workspace.name}] $ cat result.txt\napproved", terminal.output.get_text())
+        agent_terminal = window.terminal
+        self.assertIsNot(terminal, agent_terminal)
+        self.assertEqual(agent_terminal.tab.id, tab_id)
+        self.assertIn(f"[Агент · {window.workspace.name}] $ cat result.txt\napproved", agent_terminal.output.get_text())
+        self.assertNotIn("local only", agent_terminal.output.get_text())
+        window.terminals.view.set_selected_page(terminal.page)
         self.assertIn("local only", terminal.output.get_text())
         self.assertEqual(terminal.entry.get_text(), "draft")
         self.assertFalse(terminal.running)
-        # A manual command and an agent stream can coexist without losing either transcript.
-        terminal.begin(job, "[Агент] $ demo")
-        terminal.display(job, "partial")
+        # A background command keeps streaming after the chat job has finished.
+        session = job.session
+        cancelled = threading.Event()
+        running = session.run({"command": "echo partial; sleep 30", "background": True}, cancelled)
+        self.assertEqual(running["tab_id"], tab_id)
+        wait_until(lambda: "partial" in agent_terminal.output.get_text())
+        self.assertTrue(agent_terminal.page.get_loading())
+        window.terminals.view.set_selected_page(terminal.page)
         terminal.entry.set_text("printf concurrent")
         terminal.entry.emit("activate")
         wait_until(lambda: terminal.cancel is None)
-        self.assertIn("partial", terminal.output.get_text())
-        terminal.display(job, "partial and final", True)
-        self.assertEqual(terminal.output.get_text().count("partial"), 1)
         self.assertIn("$ printf concurrent\nconcurrent", terminal.output.get_text())
-        self.assertNotIn("demo", terminal.commands)
+        self.assertNotIn("partial", terminal.output.get_text())
+        other = session.run({"command": "echo another"}, cancelled)
+        wait_until(lambda: window.terminal.tab and window.terminal.tab.id == other["tab_id"])
+        extra = window.terminal
+        self.assertNotIn("partial", extra.output.get_text())
+        snapshot = session.control({"action": "read", "tab_id": tab_id}, cancelled)
+        self.assertEqual(snapshot["output"], "partial\n")
+        wait_until(lambda: window.terminal is agent_terminal)
+        agent_terminal.action.emit("clicked")
+        wait_until(lambda: not agent_terminal.running)
+        self.assertIn("Остановлено", agent_terminal.output.get_text())
+        window.terminals.view.close_page(extra.page)
+        wait_until(lambda: other["tab_id"] not in session.tabs)
+        window.terminals.plus.emit("clicked")
+        manual = window.terminal
+        self.assertIsNone(manual.tab)
+        self.assertEqual(manual.commands, [])
+        self.assertEqual(manual.output.get_text(), "")
+        window.terminals.view.close_page(manual.page)
+        window.terminals.view.set_selected_page(terminal.page)
         saved = window.store.load(ident)["messages"][-1]
         self.assertEqual(saved["actions"][0]["status"], "Выполнено")
         self.assertNotIn("approved", str(saved))
@@ -363,7 +390,7 @@ class TestTransport(unittest.TestCase):
             if index == 1:
                 labels = [w.get_text() for w in widgets(window.messages) if isinstance(w, Gtk.Label)]
                 self.assertIn("12 tokens  ·  7.5 tokens/s", labels)
-                self.assertIn("Bash command — Completed", labels)
+                self.assertIn(f"Bash command · #{tab_id} — Completed", labels)
                 menu_labels = [w.get_text() for w in widgets(window.composer.agent_menu) if isinstance(w, Gtk.Label)]
                 self.assertIn("Edit files", menu_labels)
                 self.assertEqual(window.chat["messages"][-1]["stats"], "12 ток.  ·  7.5 ток./с")

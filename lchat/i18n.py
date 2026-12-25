@@ -239,6 +239,19 @@ EN = {
     "Некорректный список вызовов инструментов.": "Invalid list of tool calls.",
 
     # Terminal
+    "Новая вкладка": "New tab",
+    "Остановить процесс и закрыть вкладку?": "Stop the process and close this tab?",
+    "Не удалось определить путь на компьютере. Выберите папку заново.":
+        "Cannot resolve the host path. Select the folder again.",
+    "Показать вкладки агента": "List agent tabs",
+    "Прочитать вывод вкладки": "Read tab output",
+    "Остановить процесс во вкладке": "Stop the process in this tab",
+    "Запустить в фоне без ограничения времени?": "Run in the background without a time limit?",
+    "Команда получит права вашего пользователя за пределами рабочей папки.":
+        "The command runs with your user permissions, including access outside the workspace.",
+    "список вкладок": "the tab list",
+    "вывод команды агента": "the agent command output",
+    "Запущено": "Started",
     "Рабочая папка терминала": "Terminal working directory",
     "Скрыть терминал (Ctrl+`)": "Hide terminal (Ctrl+`)",
     "Открыть терминал (Ctrl+`)": "Open terminal (Ctrl+`)",

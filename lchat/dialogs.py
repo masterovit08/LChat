@@ -143,6 +143,8 @@ class AgentMenu(Gtk.Popover):
             line.append(icon(image))
             line.append(label(tr(text)))
             check = Gtk.CheckButton(child=line, css_classes=["tool-choice"])
+            if "run_command" in names:
+                check.set_tooltip_text(tr("Команда получит права вашего пользователя за пределами рабочей папки."))
             check.connect("toggled", self.toggle, names)
             self.checks[image] = check
             box.append(check)
@@ -212,13 +214,114 @@ class AgentMenu(Gtk.Popover):
         self.window.composer.text.grab_focus()
 
 
-class Terminal(Gtk.Box):
-    """Shared display for local input and independent agent command streams."""
-
-    def __init__(self, window, workspace):
+class TerminalTabs(Gtk.Box):
+    def __init__(self, window):
         super().__init__(css_classes=["terminal-pane"])
-        view = Adw.ToolbarView(hexpand=True)
-        self.append(view)
+        toolbar = Adw.ToolbarView(hexpand=True)
+        self.append(toolbar)
+        self.window = window
+        self.view = Adw.TabView()
+        self.view.connect("close-page", self.close_tab)
+        self.view.connect("notify::selected-page", self.selected)
+        toolbar.set_content(self.view)
+        header = Adw.HeaderBar()
+        self.hide_button = button("go-next", "", window.toggle_terminal)
+        header.pack_start(self.hide_button)
+        self.folder_name = truncated("", "heading")
+        self.folder_name.set_max_width_chars(24)
+        self.folder = Gtk.Button(child=self.folder_name, css_classes=["flat"])
+        self.folder.connect("clicked", lambda _: window.choose_terminal_folder())
+        header.set_title_widget(self.folder)
+        self.clear = button("edit-clear-all", "", lambda: self.current.clear_output())
+        header.pack_end(self.clear)
+        toolbar.add_top_bar(header)
+        self.plus = button("list-add", "", lambda: self.add(self.current.workspace))
+        toolbar.add_top_bar(Adw.TabBar(view=self.view, autohide=False, end_action_widget=self.plus))
+        self.update_language()
+
+    @property
+    def current(self):
+        page = self.view.get_selected_page()
+        return page.get_child() if page else None
+
+    def pages(self):
+        return [self.view.get_nth_page(i) for i in range(self.view.get_n_pages())]
+
+    def add(self, workspace, tab=None):
+        terminal = Terminal(self, workspace, tab)
+        page = self.view.append(terminal)
+        terminal.page = page
+        terminal.update_language()
+        self.view.set_selected_page(page)
+        if not tab:
+            terminal.entry.grab_focus()
+        return terminal
+
+    def selected(self, *_):
+        terminal = self.current
+        if not terminal:
+            self.window.pane.set_show_sidebar(False)
+            return
+        self.folder_name.set_text(terminal.workspace.name)
+        self.folder.set_tooltip_text(tr("Сменить папку") + "\n" + str(terminal.workspace.host_root))
+        self.clear.set_sensitive(not terminal.running)
+
+    def update_language(self):
+        self.hide_button.set_tooltip_text(tr("Скрыть терминал (Ctrl+`)"))
+        self.clear.set_tooltip_text(tr("Очистить терминал"))
+        self.plus.set_tooltip_text(tr("Новая вкладка"))
+        for page in self.pages():
+            page.get_child().update_language()
+        if self.current:
+            self.selected()
+
+    def close_tab(self, view, page):
+        terminal = page.get_child()
+
+        def finish(close):
+            if close:
+                focus = self.window.get_focus()
+                if focus and focus.is_ancestor(terminal):
+                    self.window.set_focus(None)
+                terminal.stop()
+            view.close_page_finish(page, close)
+
+        if terminal.running:
+            dialog = Adw.AlertDialog(heading=tr("Остановить процесс и закрыть вкладку?"))
+            dialog.add_response("cancel", tr("Отмена"))
+            dialog.add_response("close", tr("Остановить"))
+            dialog.set_response_appearance("close", Adw.ResponseAppearance.DESTRUCTIVE)
+            dialog.connect("response", lambda _, choice: finish(choice == "close"))
+            dialog.present(self.window)
+        else:
+            finish(True)
+        return True
+
+    def agent_event(self, event):
+        tab = event.tab
+        if tab.id not in tab.session.tabs:
+            return
+        terminal = next((p.get_child() for p in self.pages() if p.get_child().tab is tab), None)
+        if event.command is not None or event.select:
+            if not terminal:
+                terminal = self.add(tab.session.workspace, tab)
+            self.view.set_selected_page(terminal.page)
+            self.window.pane.set_show_sidebar(True)
+            if not event.select:
+                prompt = f"[{tr('Агент')} · {terminal.workspace.name}] $ {event.command}"
+                terminal.begin(tab, prompt)
+        elif terminal:
+            terminal.display(tab, event.output, event.done)
+
+
+class Terminal(Gtk.Box):
+    """A tab owns its transcript, input history, draft and stop button."""
+
+    def __init__(self, tabs, workspace, tab):
+        super().__init__()
+        self.tabs = tabs
+        self.tab = tab
+        self.page = None
         self.workspace = workspace
         self.cancel = None
         self.history = ""
@@ -226,36 +329,21 @@ class Terminal(Gtk.Box):
         self.commands = []
         self.pos = 0
         self.draft = ""
-        header = Adw.HeaderBar()
-        self.hide_button = button("go-next", "", window.toggle_terminal)
-        header.pack_start(self.hide_button)
-        title = row(6)
-        title.append(icon("terminal"))
-        self.folder_name = truncated(workspace.name, "heading")
-        self.folder_name.set_max_width_chars(24)
-        title.append(self.folder_name)
-        self.folder = Gtk.Button(child=title, css_classes=["flat"])
-        self.folder.connect("clicked", lambda _: window.choose_terminal_folder())
-        header.set_title_widget(self.folder)
-        self.clear = button("edit-clear-all", "", self.clear_output)
-        header.pack_end(self.clear)
-        view.add_top_bar(header)
         body = column(2, margin_start=14, margin_end=12, margin_bottom=10, margin_top=8)
         self.output = label("", "monospace", "console-output", wrap=True, selectable=True,
                             wrap_mode=Pango.WrapMode.WORD_CHAR, visible=False)
         body.append(self.output)
-        self.console = scroll(body, vexpand=True)
+        self.console = scroll(body, vexpand=True, hexpand=True)
         self.console.get_vadjustment().connect("changed", lambda _: GLib.idle_add(self.bottom))
         self.click = Gtk.GestureClick(button=1)
         self.click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         self.click.connect("pressed", self.focus_prompt)
         self.console.add_controller(self.click)
-        view.set_content(self.console)
+        self.append(self.console)
         controls = row(8)
         controls.append(label("$", "monospace"))
         self.entry = Gtk.Entry(hexpand=True, css_classes=["monospace"])
         self.action = button("media-playback-start", "", self.submit, "flat", "compact")
-        self.update_language()
         self.entry.connect("activate", lambda _: self.submit())
         keys = Gtk.EventControllerKey()
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -266,20 +354,22 @@ class Terminal(Gtk.Box):
         body.append(controls)
 
     def update_language(self):
-        self.hide_button.set_tooltip_text(tr("Скрыть терминал (Ctrl+`)"))
-        self.folder.set_tooltip_text(tr("Сменить папку"))
-        self.clear.set_tooltip_text(tr("Очистить терминал"))
-        self.entry.set_tooltip_text(tr(shell.ENVIRONMENT))
-        self.action.set_tooltip_text(tr("Остановить") if self.cancel else tr("Выполнить"))
+        self.page.set_title(f"{tr('Агент')} #{self.tab.id}" if self.tab else self.workspace.name)
+        self.page.set_tooltip(GLib.markup_escape_text(str(self.workspace.host_root)))
+        self.entry.set_tooltip_text(tr(shell.ENVIRONMENT) + "\n" + str(self.workspace.host_root))
+        self.action.set_tooltip_text(tr("Остановить") if self.running else tr("Выполнить"))
 
     def use_workspace(self, workspace, *, automatic=False):
-        if self.workspace.key == workspace.key or self.cancel:
+        if self.workspace.key == workspace.key:
+            return
+        if self.tab or self.running:
+            self.tabs.add(workspace)
             return
         # A draft belongs to the folder where it was typed.
         if automatic and self.entry.get_text():
             return
         self.workspace = workspace
-        self.folder_name.set_text(workspace.name)
+        self.update_language()
         self.commands.clear()
         self.pos = 0
         self.draft = ""
@@ -291,8 +381,17 @@ class Terminal(Gtk.Box):
         live = "\n".join(prompt + text for prompt, text in self.running.values())
         self.output.set_text((self.history + live).rstrip("\n"))
         self.output.set_visible(bool(self.history or live))
-        self.clear.set_sensitive(not self.running)
-        self.folder.set_sensitive(not self.running)
+        busy = bool(self.running)
+        if busy and self.entry.get_sensitive() and self is self.tabs.current:
+            focus = self.tabs.window.get_focus()
+            if focus and focus.is_ancestor(self.entry):
+                self.action.grab_focus()
+        self.page.set_loading(busy)
+        self.action.set_icon_name("media-playback-stop-symbolic" if busy else "media-playback-start-symbolic")
+        self.action.set_tooltip_text(tr("Остановить") if busy else tr("Выполнить"))
+        self.entry.set_sensitive(not busy)
+        if self is self.tabs.current:
+            self.tabs.selected()
 
     def begin(self, token, prompt):
         self.running[token] = (prompt + "\n", "")
@@ -309,19 +408,14 @@ class Terminal(Gtk.Box):
             self.running[token] = (prompt, text)
         self.refresh_output()
 
-    def end_if_running(self, token):
-        if token in self.running:
-            _, text = self.running[token]
-            self.display(token, (text.rstrip("\n") + "\n" if text else "") + tr("Остановлено"), True)
-
     def focus_prompt(self, gesture, presses, x, y):
         # A selectable label takes focus and consumes the release. Let its press
         # handler finish first, without claiming the gesture used to select text.
         def focus():
-            if self.get_mapped() and not self.cancel:
+            if self.get_mapped() and not self.running:
                 self.entry.grab_focus_without_selecting()
 
-        if presses == 1 and not self.cancel:
+        if presses == 1 and not self.running:
             GLib.idle_add(focus)
 
     def history_key(self, _, key, code, mods):
@@ -336,6 +430,10 @@ class Terminal(Gtk.Box):
         return True
 
     def clear_output(self):
+        if self.tab:
+            with self.tab.session.lock:
+                if self.tab.done.is_set():
+                    self.tab.result = {k: v for k, v in self.tab.result.items() if k != "output"}
         self.history = ""
         self.output.set_text("")
         self.output.set_visible(False)
@@ -346,6 +444,8 @@ class Terminal(Gtk.Box):
         adj.set_value(max(0, adj.get_upper() - adj.get_page_size()))
 
     def stop(self):
+        if self.tab:
+            self.tab.session.close(self.tab)
         if self.cancel:
             self.cancel.set()
             self.cancel = None
@@ -354,18 +454,23 @@ class Terminal(Gtk.Box):
         if self.cancel:
             self.cancel.set()
             return
+        if self.tab and self.tab in self.running:
+            self.tab.cancel.set()
+            return
         command = self.entry.get_text()
         if not command.strip():
             return
+        if self.tab:
+            with self.tab.session.lock:
+                if not self.tab.done.is_set():
+                    return
+                self.tab.manual = True
         self.cancel = Event()
         token = self.cancel
         self.commands = (self.commands + [command])[-100:]
         self.pos = len(self.commands)
         self.action.grab_focus()
-        self.entry.set_sensitive(False)
         self.entry.set_text("")
-        self.action.set_icon_name("media-playback-stop-symbolic")
-        self.action.set_tooltip_text(tr("Остановить"))
         self.begin(token, f"$ {command}")
 
         def display(text, done=False):
@@ -374,9 +479,9 @@ class Terminal(Gtk.Box):
             self.display(token, text, done)
             if done:
                 self.cancel = None
-                self.action.set_icon_name("media-playback-start-symbolic")
-                self.action.set_tooltip_text(tr("Выполнить"))
-                self.entry.set_sensitive(True)
+                if self.tab:
+                    with self.tab.session.lock:
+                        self.tab.manual = False
                 if self.action.has_focus():
                     self.entry.grab_focus()
 

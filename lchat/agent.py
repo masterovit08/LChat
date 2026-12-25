@@ -11,6 +11,7 @@ from pathlib import Path
 from . import shell
 from .i18n import tr
 from .ollama import OllamaError
+from .terminals import CommandEvent, Session
 
 
 MAX_BYTES = 64 * 1024
@@ -43,6 +44,7 @@ TOOLS = {
 FILE_TOOLS = frozenset(TOOLS)
 DEFAULT_TOOLS = FILE_TOOLS - {"delete_file"}
 ALL_TOOLS = FILE_TOOLS | {"run_command"}
+SHELL_TOOLS = {"run_command", "terminal_tab"}
 CONFIRMATIONS = {
     "always": "Каждое действие",
     "files": "Запись и удаление файлов",
@@ -53,11 +55,13 @@ CONFIRMATIONS = {
 
 def needs_confirmation(mode, name, args):
     if mode == "files":
+        if name == "terminal_tab":
+            return args["action"] == "stop"
         if name == "run_command":
             return not shell.is_read_only(args["command"])
         return name not in ("read_file", "list_directory")
     if mode == "commands":
-        return name == "run_command"
+        return name in SHELL_TOOLS
     return mode != "never"
 
 
@@ -81,12 +85,37 @@ COMMAND_SCHEMA = {
     "type": "function",
     "function": {
         "name": "run_command",
-        "description": ("Request a non-interactive Bash command starting in the selected folder. "
-                        "Each invocation starts a new shell and returns combined output and exit code."),
+        "description": ("Run Bash in the workspace. Returns tab_id and running, plus output and exit_code "
+                        "when finished. Uses a free tab or creates one if busy."),
         "parameters": {
             "type": "object",
-            "properties": {"command": {"type": "string", "description": "Exact Bash command to run."}},
+            "properties": {
+                "command": {"type": "string", "description": "Exact Bash command to run."},
+                "background": {"type": "boolean", "description": "Return immediately, no time limit. Use for servers."},
+                "new_tab": {"type": "boolean", "description": "Always create a separate tab."},
+                "tab_id": {"type": "integer", "minimum": 1, "description": "Reuse this idle agent tab."},
+            },
             "required": ["command"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+TAB_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "terminal_tab",
+        "description": ("List agent tabs, or return to an existing tab by tab_id to read the latest "
+                        "command's output and status or stop it. Never re-runs commands."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "read", "stop"]},
+                "tab_id": {"type": "integer", "minimum": 1, "description": "Required for read and stop."},
+                "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 30,
+                                 "description": "For read: wait up to this long for completion."},
+            },
+            "required": ["action"],
             "additionalProperties": False,
         },
     },
@@ -161,11 +190,28 @@ def validate(call, enabled=DEFAULT_TOOLS):
     if not isinstance(func, dict):
         raise OllamaError("Некорректный вызов инструмента.")
     name, args = func.get("name"), func.get("arguments")
-    if not isinstance(name, str) or name not in enabled or name not in ALL_TOOLS:
+    permission = "run_command" if name == "terminal_tab" else name
+    if not isinstance(name, str) or permission not in enabled or permission not in ALL_TOOLS:
         raise OllamaError("Модель запросила недоступный инструмент.")
+    if name in SHELL_TOOLS:
+        if not isinstance(args, dict) or ("tab_id" in args and (
+                type(args["tab_id"]) is not int or args["tab_id"] < 1)):
+            raise OllamaError("Некорректные параметры инструмента.")
+    if name == "terminal_tab":
+        action = args.get("action")
+        allowed = {"list": {"action"}, "read": {"action", "tab_id", "wait_seconds"},
+                   "stop": {"action", "tab_id"}}
+        wait = args.get("wait_seconds", 0)
+        if (not isinstance(action, str) or action not in allowed or set(args) - allowed[action]
+                or (action != "list" and "tab_id" not in args)
+                or type(wait) is not int or not 0 <= wait <= 30):
+            raise OllamaError("Некорректные параметры инструмента.")
+        return name, args
     if name == "run_command":
-        if not isinstance(args, dict) or set(args) != {"command"}:
-            raise OllamaError("Для запуска Bash нужна только команда.")
+        if ("command" not in args or set(args) - {"command", "tab_id", "background", "new_tab"}
+                or any(type(args.get(k, False)) is not bool for k in ("background", "new_tab"))
+                or ("tab_id" in args and args.get("new_tab"))):
+            raise OllamaError("Некорректные параметры инструмента.")
         try:
             shell.validate(args["command"])
         except ValueError as exc:
@@ -198,6 +244,8 @@ class Workspace:
         if self.root in (Path("/"), Path.home()) or not self.root.is_dir():
             raise ValueError("Выберите отдельную рабочую папку.")
         self.identity = self.root.stat()
+        with self.directory(()) as fd:
+            self.host_root = shell.host_path(self.root, fd)
         # Local conversation key: distinguish equal basenames and replaced folders.
         identity = f"{self.identity.st_dev}:{self.identity.st_ino}:"
         self.key = hashlib.sha256(identity.encode() + os.fsencode(self.root)).hexdigest()
@@ -320,29 +368,12 @@ class Report:
         self.entry = {"name": request.name, "path": request.args.get("path", ""), "status": status}
 
 
-class CommandEvent:
-    """A command start, cumulative output snapshot or completion for the terminal."""
-
-    def __init__(self, *, command=None, output="", done=False):
-        self.command = command
-        self.output = output
-        self.done = done
+class CommandStarted:
+    """A tool call is waiting for its terminal."""
 
 
-def run_command(workspace, command, cancelled, emit, system_path):
-    emit(CommandEvent(command=command))
-    try:
-        result = shell.run(workspace, command, cancelled,
-                           progress=lambda text: emit(CommandEvent(output=text)), system_path=system_path)
-    except (OSError, ValueError) as exc:
-        emit(CommandEvent(output=tr(str(exc)), done=True))
-        raise
-    emit(CommandEvent(output=shell.transcript(result), done=True))
-    return result
-
-
-def run(stream, server, body, workspace, emit):
-    """Keep raw tool results in this turn only. Never accept actions from generated text."""
+def run(stream, server, body, workspace, emit, session=None):
+    """Only explicit tool calls can retrieve results. Never parse actions from generated text."""
     messages = list(body["messages"])
     enabled = workspace.enabled
     confirmation = workspace.confirmation
@@ -358,10 +389,16 @@ def run(stream, server, body, workspace, emit):
                          "of {old, new} edits based on the original file. Use short unique snippets. "
                          "Never combine occurrence and replace_all.")
     if "run_command" in enabled:
-        tools.append(COMMAND_SCHEMA)
-        instructions += " Use run_command only for commands requested by the user. Stay in the selected folder."
-        if shell.FLATPAK:
-            instructions += " Bash runs in Flatpak, with only the sandbox's installed programs."
+        session = session or Session(workspace, emit)
+        tools.extend([COMMAND_SCHEMA, TAB_SCHEMA])
+        instructions += (
+            " Use run_command only for commands requested by the user. Bash runs on the host. "
+            "Stay in the selected folder. Use background=true for servers and persistent processes, "
+            "without shell '&'. Use new_tab=true for concurrent work. Foreground calls return after "
+            "5 seconds and time out at 120 seconds. If running=true the command has NOT finished. "
+            "Use terminal_tab(action='read', tab_id=..., wait_seconds=5) for output and completion, "
+            "never restart a running command. Use action='list' to find open tabs, 'stop' to terminate "
+            "a process, and run_command with tab_id to reuse an idle tab.")
     if messages and messages[0]["role"] == "system":
         messages[0] = {"role": "system", "content": messages[0]["content"] + "\n\n" + instructions}
     else:
@@ -398,12 +435,21 @@ def run(stream, server, body, workspace, emit):
             if not allowed:
                 result = {"error": "User denied this operation. Do not retry."}
                 status = "Отклонено"
-            elif request.name == "run_command":
-                result = run_command(workspace, request.args["command"], stream.cancelled, emit,
-                                     system_path=confirmation == "files" and not ask)
+            elif request.name in SHELL_TOOLS:
+                emit(CommandStarted())
+                if request.name == "run_command":
+                    result = session.run(request.args, stream.cancelled,
+                                         system_path=confirmation == "files" and not ask)
+                else:
+                    result = session.control(request.args, stream.cancelled)
                 if stream.cancelled.is_set():
                     return
-                status = shell.status(result)
+                if "error" in result:
+                    status = "Ошибка"
+                elif result.get("running"):
+                    status = "Запущено"
+                else:
+                    status = shell.status(result) if "exit_code" in result else result.get("stopped", "Выполнено")
             else:
                 try:
                     result = workspace.execute(call)
@@ -414,6 +460,11 @@ def run(stream, server, body, workspace, emit):
                     reason = (exc.strerror or "Ошибка доступа к файлу") if isinstance(exc, OSError) else str(exc)
                     result = {"error": reason}
                     status = "Ошибка: " + reason
-            emit(Report(request, status))
+            report = Report(request, status)
+            if request.name in SHELL_TOOLS:
+                report.entry["tab_id"] = result.get("tab_id", request.args.get("tab_id"))
+                if request.name == "terminal_tab":
+                    report.entry["action"] = request.args["action"]
+            emit(report)
             messages.append({"role": "tool", "tool_name": request.name,
                              "content": json.dumps(result, ensure_ascii=False)})

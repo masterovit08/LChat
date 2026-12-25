@@ -70,8 +70,8 @@ Open **Agent → Ask for approval** after choosing a workspace. The policy appli
 | Policy | When LChat asks for approval |
 | --- | --- |
 | Every action | Before each tool call. This is the default. |
-| File writes and deletions | Before creating, editing or deleting a file. Listing folders, reading files and recognized simple commands such as `ls`, `cat` and `pwd` run automatically. Other Bash commands, including compound commands and redirections, require approval. |
-| Bash commands only | Before every Bash command. Enabled file tools run automatically. |
+| File writes and deletions | Before creating, editing or deleting a file, stopping a process or running an unrecognized Bash command. Listing folders or agent tabs, reading files or agent output, and simple commands such as `ls`, `cat` and `pwd` run automatically. Compound commands and redirections require approval. |
+| Bash commands only | Before every Bash command and agent tab operation. Enabled file tools run automatically. |
 | Never | Enabled tools run immediately and send their results to the model. |
 
 Changing the policy does not enable any tools. **Bash commands can perform file operations even when the corresponding file tools are disabled.**
@@ -84,7 +84,7 @@ The approval card shows the workspace name and relative path, such as `Fieldnote
 - **Create files** never overwrites an existing file. **Delete files** permanently removes one file per call.
 - A single `edit_file` call can propose [several edits to one file](docs/edits.png). The preview marks removals with `−` and additions with `+`. For repeated text, the agent can select a particular occurrence or replace every match. LChat checks each edit against the original text. If a match is missing, ambiguous or overlaps another edit, the file stays unchanged and the agent receives the failing edit number.
 
-The model receives file contents on reads, names on directory listings, and operation results on writes. Raw tool results are used for the current request only. Saved chats include operation names, relative paths, statuses and model replies, which may quote file data.
+The model receives file contents on reads, names on directory listings, and operation results on writes. LChat does not automatically replay raw tool results in later requests. Saved chats include operation names, relative paths, tab numbers, statuses and model replies, which may quote file data.
 
 ### Workspace context
 
@@ -96,15 +96,27 @@ Switching models or opening another chat resets workspace access for new request
 
 ## Terminal
 
-**Manual commands.** Click the terminal icon beside **Agent** or press `` Ctrl+` `` to open the [terminal panel](docs/terminal.png). It appears on the right, or over the chat in narrow windows. It starts in the agent workspace if one is selected. Click the folder name in the header to change directories. Click inside the panel, type a command and press `Enter`. Use `↑` and `↓` to browse command history. Hiding the panel keeps its history and leaves running commands active. Manual commands work without a model, and LChat does not send their input or output to the chat.
+**Permissions.** Both native and Flatpak builds run Bash on your computer with your user permissions. Commands can access files outside the workspace, delete data and use the network. The Flatpak package grants LChat access to `org.freedesktop.Flatpak` to launch host processes through `flatpak-spawn --host`. This is a powerful permission. Agent commands still require **Agent → Bash commands**, and **Every action** is the default approval policy.
 
-**Agent commands.** Enable **Agent → Bash commands**, then try “Run `wc -l *.py` and summarize the result.” If prompted, review the [command](docs/command.png) and click **Run**. The [terminal opens automatically](docs/agent-terminal.png) and streams output and errors from that single execution. Denied commands never run or open the panel. The model receives the combined output and exit code. The chat log shows the status, and the reply may quote the command or its output.
+LChat resolves a folder selected through the document portal to its original host path before starting Bash. This lets scripts such as `.venv/bin/pip` find the absolute interpreter path recorded when the environment was created. Hover over the folder name to check the path. Bash starts with a minimal environment, so use `.venv/bin/python -m pip --version` to check a project's Python.
 
-Each agent command shows its workspace in the prompt: `[Agent · folder]`. An idle terminal follows workspace changes unless you have a manual command typed or running.
+### Manual tabs
 
-**Permissions.** The workspace is Bash's starting directory. Commands may access files outside it, delete data or send information over the network. A native build runs commands with your user permissions. A Flatpak build uses the app's sandbox permissions and available programs. Host tools may be missing, and `pwd` may show a document portal path.
+Click the terminal icon beside **Agent** or press `` Ctrl+` `` to open the [terminal panel](docs/terminal.png). It appears on the right, or over the chat in narrow windows. Click **+** for another tab in the current folder. Click the folder name to choose a different directory. Each tab keeps its own output, draft and command history.
 
-Each command starts a fresh, noninteractive Bash shell without user startup files. Use `cd src && ls` to change folders within a command. Interactive input and full-screen programs are unsupported. Each run is limited to 8 KiB of command text, 120 seconds and 64 KiB of combined output. LChat stops the process group if it exceeds the time or output limit. The **Stop** button also stops execution and leaves completed changes in place.
+Click inside a tab, type a command and press `Enter`. Use `↑` and `↓` to browse history. Manual commands work without a model. LChat never forwards manual input or output through its terminal tools, even if you type in an idle agent tab.
+
+### Agent tabs
+
+Try “Watch the logs for changes. In another tab, count the lines in each log.” Review the [command and host path](docs/command.png) and click **Run** if prompted. The [terminal opens automatically](docs/agent-terminal.png) and streams output and errors. Denied commands never run or open the panel.
+
+- `run_command` uses an idle agent tab or creates one if all are busy. `new_tab: true` requests a separate tab. `tab_id` reuses a specific idle tab. Each result identifies the tab and whether the process is still running.
+- `background: true` lets a server or watcher continue without a time limit while the model works elsewhere. A regular command that takes longer than five seconds also returns control to the model, with the original 120-second timeout still in effect.
+- `terminal_tab` can list tabs, return to a tab to read its latest agent output and exit status, wait up to 30 seconds for completion, or stop that process. The model can revisit open tabs in later requests only in the same chat, server, model and workspace. Closing the tab removes that access.
+
+Hiding the panel keeps processes running. Use **Stop** in the tab to end one process. Closing a busy tab asks for confirmation. Stopping generation cancels processes started by that request. Quitting LChat stops all its running commands.
+
+Each command starts a fresh, noninteractive Bash shell without user startup files. Use `cd src && ls` to change folders within a command. Interactive input and full-screen programs are unsupported. Each run is limited to 8 KiB of command text and 64 KiB of combined output. Manual commands and regular agent commands have a 120-second timeout. Stopping a process leaves completed changes in place.
 
 ## Privacy and storage
 

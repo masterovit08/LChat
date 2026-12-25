@@ -249,18 +249,27 @@ def edit_preview(edits):
                   overlay_scrolling=False, propagate_natural_height=True)
 
 
+TAB_ACTIONS = {"list": "Показать вкладки агента", "read": "Прочитать вывод вкладки",
+               "stop": "Остановить процесс во вкладке"}
+
+
 def approval_card(job, decide):
     request = job.pending
     args = request.args
     command = request.name == "run_command"
+    control = request.name == "terminal_tab"
     changes = request.name in ("create_file", "replace_text", "edit_file", "delete_file")
     box = column(10, css_classes=["tool-card"])
     heading = row(8)
     heading.append(icon({"create_file": "document-new", "replace_text": "document-edit",
-                         "edit_file": "document-edit", "delete_file": "edit-delete", "run_command": "terminal",
+                          "edit_file": "document-edit", "delete_file": "edit-delete", "run_command": "terminal",
+                          "terminal_tab": "terminal",
                          "read_file": "document-open", "list_directory": "folder"}[request.name]))
-    if command:
-        title = tr("Выполнить команду Bash?")
+    if control:
+        title = tr(TAB_ACTIONS[args["action"]]) + "?"
+        changes = args["action"] == "stop"
+    elif command:
+        title = tr("Запустить в фоне без ограничения времени?") if args.get("background") else tr("Выполнить команду Bash?")
     elif request.name == "edit_file":
         title = tr("Применить правки ({})?").format(len(args["edits"]))
     else:
@@ -268,11 +277,17 @@ def approval_card(job, decide):
     heading.append(label(title, "heading", wrap=True))
     box.append(heading)
     location = job.workspace.display_path(args.get("path", "."))
-    if command:
-        location += " · " + tr(shell.ENVIRONMENT)
+    if command or control:
+        location = str(job.workspace.host_root) + " · " + tr(shell.ENVIRONMENT)
+        if "tab_id" in args:
+            location += f" · #{args['tab_id']}"
+        elif args.get("new_tab"):
+            location += " · " + tr("Новая вкладка")
     box.append(label(location, "monospace", selectable=True,
                      wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR))
     if command:
+        box.append(label(tr("Команда получит права вашего пользователя за пределами рабочей папки."),
+                         "caption", wrap=True))
         preview = label(args["command"], "monospace", "tool-preview", selectable=True, yalign=0,
                         wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
         box.append(scroll(preview, min_content_height=80, max_content_height=320,
@@ -291,7 +306,9 @@ def approval_card(job, decide):
     if job.cloud:
         destination += tr(" · Облако")
     data = {"read_file": tr("содержимое файла"), "list_directory": tr("список имён"),
-            "run_command": tr("результат команды")}.get(request.name, tr("результат операции"))
+            "run_command": tr("результат команды"),
+            "terminal_tab": tr("список вкладок") if args.get("action") == "list" else tr("вывод команды агента")
+            }.get(request.name, tr("результат операции"))
     notice = tr("Модель получит {}: {}").format(data, destination)
     buttons = (tr("Отклонить"), tr("Выполнить") if command else tr("Разрешить"))
     box.append(label(notice, "dim-label", "caption", wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR))
@@ -324,8 +341,12 @@ class Answer(Gtk.Box):
         if message.get("actions"):
             actions = column(6, css_classes=["tool-log"])
             for entry in message["actions"]:
-                title = (tr("Команда Bash") if entry["name"] == "run_command" else
-                         f"{tr(agent.TOOLS[entry['name']][0])} · {entry['path']}")
+                if entry["name"] in agent.SHELL_TOOLS:
+                    title = tr(TAB_ACTIONS[entry["action"]]) if "action" in entry else tr("Команда Bash")
+                    if entry.get("tab_id"):
+                        title += f" · #{entry['tab_id']}"
+                else:
+                    title = f"{tr(agent.TOOLS[entry['name']][0])} · {entry['path']}"
                 actions.append(label(f"{title} — {action_status(entry['status'])}", "caption",
                                      wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True))
             self.append(actions)

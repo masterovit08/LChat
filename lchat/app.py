@@ -13,7 +13,7 @@ from .ui import (ACCENTS, Adw, CENTER, Gdk, Gio, GLib, Gtk, button, clear, colum
 
 
 class Job:
-    def __init__(self, chat, settings, workspace=None, cloud=False):
+    def __init__(self, chat, settings, workspace=None, cloud=False, session=None):
         self.chat = chat
         self.events = queue.SimpleQueue()
         self.stream = ollama.Stream()
@@ -22,6 +22,7 @@ class Job:
             history = [msg for msg in history if msg.get("workspace_key") == workspace.key]
         self.body = ollama.payload(chat["model"], history, settings)
         self.workspace = workspace
+        self.session = session
         self.cloud = cloud
         self.pending = None
         self.command_running = False
@@ -29,7 +30,8 @@ class Job:
     def run(self):
         try:
             if self.workspace:
-                agent.run(self.stream, self.chat["server"], self.body, self.workspace, self.events.put)
+                agent.run(self.stream, self.chat["server"], self.body, self.workspace, self.events.put,
+                          self.session)
             else:
                 self.stream.run(self.chat["server"], self.body, self.events.put)
         except Exception as exc:
@@ -37,7 +39,7 @@ class Job:
         finally:
             self.events.put(None)
 
-    def collect(self, on_command=None):
+    def collect(self):
         message = self.chat["messages"][-1]
         while not self.events.empty():
             event = self.events.get()
@@ -49,10 +51,8 @@ class Job:
                 self.pending = event
                 self.command_running = False
                 continue
-            if isinstance(event, agent.CommandEvent):
-                self.command_running = not event.done
-                if on_command:
-                    on_command(self, event)
+            if isinstance(event, agent.CommandStarted):
+                self.command_running = True
                 continue
             if isinstance(event, agent.Report):
                 self.command_running = False
@@ -84,7 +84,8 @@ class Window(Adw.ApplicationWindow):
         self.chat = None
         self.jobs = {}
         self.workspace = None
-        self.terminal = None
+        self.terminals = None
+        self.sessions = {}
         self.drafts = {}
         self.follow = True
         self.editing = False
@@ -140,8 +141,8 @@ class Window(Adw.ApplicationWindow):
         self.composer.hint.set_visible(not self.split.get_collapsed())
         self.composer.set_draft(draft, files)
         self.edit_bar.set_revealed(self.editing)
-        if self.terminal:
-            self.terminal.update_language()
+        if self.terminals:
+            self.terminals.update_language()
         self.terminal_visibility()
         self.render()
         if not self.follow:
@@ -294,6 +295,10 @@ class Window(Adw.ApplicationWindow):
     def toggle_sidebar(self):
         self.split.set_show_sidebar(not self.split.get_show_sidebar())
 
+    @property
+    def terminal(self):
+        return self.terminals.current if self.terminals else None
+
     def toggle_terminal(self):
         if self.pane.get_show_sidebar():
             self.pane.set_show_sidebar(False)
@@ -313,24 +318,24 @@ class Window(Adw.ApplicationWindow):
 
         dialogs.choose_folder(self, tr("Рабочая папка терминала"), selected)
 
-    def open_terminal(self, workspace, *, automatic=False):
+    def terminal_panel(self):
+        if not self.terminals:
+            self.terminals = dialogs.TerminalTabs(self)
+            self.pane.set_sidebar(self.terminals)
+        return self.terminals
+
+    def open_terminal(self, workspace):
         if not self.terminal:
-            self.terminal = dialogs.Terminal(self, workspace)
-            self.pane.set_sidebar(self.terminal)
+            self.terminal_panel().add(workspace)
         else:
-            self.terminal.use_workspace(workspace, automatic=automatic)
+            self.terminal.use_workspace(workspace)
         self.pane.set_show_sidebar(True)
-        if not automatic:
+        if not self.terminal.running:
             self.terminal.entry.grab_focus()
 
-    def agent_command(self, job, event):
-        if event.command is not None:
-            folder = self.terminal.workspace if self.terminal and job.chat is not self.chat else job.workspace
-            self.open_terminal(folder, automatic=True)
-            prompt = f"[{tr('Агент')} · {job.workspace.name}] $ {event.command}"
-            self.terminal.begin(job, prompt)
-        else:
-            self.terminal.display(job, event.output, event.done)
+    def agent_command(self, event):
+        if not self.closing:
+            self.terminal_panel().agent_event(event)
 
     def terminal_visibility(self, *_):
         shown = self.pane.get_show_sidebar()
@@ -619,7 +624,13 @@ class Window(Adw.ApplicationWindow):
             self.chat["messages"][-1]["workspace_key"] = workspace.key
         self.store.save(self.chat)
         self.chat["messages"][-1].pop("stopped")
-        job = Job(self.chat, self.store.settings, workspace, ollama.is_cloud(info))
+        session = None
+        if workspace and "run_command" in workspace.enabled:
+            key = self.chat["id"], self.server, self.model, workspace.key
+            if key not in self.sessions:
+                self.sessions[key] = agent.Session(workspace, lambda e: GLib.idle_add(self.agent_command, e))
+            session = self.sessions[key]
+        job = Job(self.chat, self.store.settings, workspace, ollama.is_cloud(info), session)
         self.jobs[self.chat["id"]] = job
         self.follow = True
         self.render()
@@ -636,7 +647,7 @@ class Window(Adw.ApplicationWindow):
         message = job.chat["messages"][-1]
         count = len(message.get("actions", []))
         running = job.command_running
-        if job.collect(self.agent_command):
+        if job.collect():
             self.finish(job)
             return False
         if job.pending or running != job.command_running or len(message.get("actions", [])) != count:
@@ -660,8 +671,6 @@ class Window(Adw.ApplicationWindow):
         self.render()
 
     def finish(self, job):
-        if self.terminal:
-            self.terminal.end_if_running(job)
         self.jobs.pop(job.chat["id"])
         self.store.save(job.chat)
         if job.chat is self.chat:
@@ -678,7 +687,9 @@ class Window(Adw.ApplicationWindow):
     def stop(self):
         job = self.jobs[self.chat["id"]]
         job.stream.cancel()
-        job.collect(self.agent_command)
+        if job.session:
+            job.session.cancel(job.stream.cancelled)
+        job.collect()
         job.chat["messages"][-1].pop("error", None)
         job.chat["messages"][-1]["stopped"] = True
         self.finish(job)
@@ -711,6 +722,9 @@ class Window(Adw.ApplicationWindow):
             if choice == "delete":
                 if self.busy:
                     self.stop()
+                for key in list(self.sessions):
+                    if key[0] == self.chat["id"]:
+                        self.sessions.pop(key).cancel()
                 self.store.delete(self.chat["id"])
                 self.chat = None
                 self.new_chat()
@@ -751,8 +765,11 @@ class Window(Adw.ApplicationWindow):
 
     def shutdown(self):
         Adw.StyleManager.get_default().disconnect(self.accent_handler)
-        if self.terminal:
-            self.terminal.stop()
+        for session in self.sessions.values():
+            session.cancel()
+        if self.terminals:
+            for page in self.terminals.pages():
+                page.get_child().stop()
         self.request_id += 1
         for job in self.jobs.values():
             job.stream.cancel()

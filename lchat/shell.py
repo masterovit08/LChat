@@ -6,6 +6,7 @@ import selectors
 import signal
 import subprocess
 import time
+from pathlib import Path
 
 from .i18n import tr
 
@@ -13,7 +14,52 @@ from .i18n import tr
 TIMEOUT = 120
 OUTPUT_LIMIT = 64 * 1024
 FLATPAK = os.path.exists("/.flatpak-info")
-ENVIRONMENT = "Bash · Flatpak" if FLATPAK else "Bash · система"
+ENVIRONMENT = "Bash · система"
+
+
+def host_path(root, fd):
+    """Only trust the document portal's synthetic attribute on its own mount."""
+    if FLATPAK and any(root.is_relative_to(base) for base in (
+            Path("/run/flatpak/doc"), Path(f"/run/user/{os.getuid()}/doc"))):
+        try:
+            path = os.fsdecode(os.getxattr(fd, "user.document-portal.host-path")).rstrip("\0")
+            if os.path.isabs(path) and "\0" not in path:
+                return Path(path)
+        except OSError:
+            pass
+        raise ValueError("Не удалось определить путь на компьютере. Выберите папку заново.")
+    return root
+
+
+def _launch(workspace, fd, command, system_path):
+    # Keep application tokens, BASH_ENV and exported functions out of both shells.
+    env = {key: os.environ[key] for key in ("HOME", "USER", "LOGNAME", "LANG")
+           if key in os.environ}
+    env.update(TERM="dumb", NO_COLOR="1")
+    env["PATH"] = "/usr/bin:/bin" if system_path else (
+        "/usr/local/bin:/usr/bin:/bin" if FLATPAK else os.environ.get("PATH", os.defpath))
+    bash = ["/usr/bin/bash", "--noprofile", "--norc", "-c"]
+    options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT, start_new_session=True)
+    if not FLATPAK:
+        return subprocess.Popen([*bash, command], cwd=f"/proc/self/fd/{fd}", env=env, **options)
+
+    root = host_path(workspace.root, fd)
+    if root != workspace.host_root:
+        raise ValueError("Рабочая папка изменилась. Выберите её заново.")
+    args = ["/usr/bin/flatpak-spawn", "--host", "--watch-bus", "--clear-env",
+            f"--directory={root}", *(f"--env={k}={v}" for k, v in env.items())]
+    # A direct bind mount must refer to the same directory on both sides.
+    # A portal mount has its own device/inode; its host path was checked above.
+    if root == workspace.root:
+        # Use a fixed descriptor through the launcher; close it before user code.
+        options["stdin"] = fd
+        args.extend([*bash, '[[ . -ef /proc/self/fd/0 ]] || '
+                     '{ echo "Workspace does not match the host directory" >&2; exit 125; }\n'
+                     'exec "$@" </dev/null', "lchat"])
+    launcher_env = {key: os.environ[key] for key in ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "LANG")
+                    if key in os.environ}
+    return subprocess.Popen([*args, *bash, command], env=launcher_env, **options)
 
 
 def validate(command):
@@ -54,18 +100,8 @@ def run(workspace, command, cancelled, progress=None, timeout=TIMEOUT, *, system
     validate(command)
     if cancelled.is_set():
         return None
-    # Do not pass application tokens, BASH_ENV or exported functions to the shell.
-    env = {key: os.environ[key] for key in ("HOME", "USER", "LOGNAME", "PATH", "LANG")
-           if key in os.environ}
-    env.update(TERM="dumb", NO_COLOR="1")
-    if system_path:
-        env["PATH"] = "/usr/bin:/bin"
     with workspace.directory(()) as fd:
-        process = subprocess.Popen(
-            ["/usr/bin/bash", "--noprofile", "--norc", "-c", command],
-            cwd=f"/proc/self/fd/{fd}", env=env, start_new_session=True,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        )
+        process = _launch(workspace, fd, command, system_path)
 
     def kill_group():
         if process.returncode is None:
@@ -76,8 +112,8 @@ def run(workspace, command, cancelled, progress=None, timeout=TIMEOUT, *, system
 
     atexit.register(kill_group)
     output = bytearray()
-    deadline = time.monotonic() + timeout
-    next_update = 0
+    deadline = time.monotonic() + timeout if timeout is not None else None
+    next_update = reported = 0
     reason = ""
     try:
         with process.stdout, selectors.DefaultSelector() as selector:
@@ -86,9 +122,13 @@ def run(workspace, command, cancelled, progress=None, timeout=TIMEOUT, *, system
                 if cancelled.is_set():
                     reason = "Остановлено"
                     break
-                if time.monotonic() >= deadline:
+                if deadline is not None and time.monotonic() >= deadline:
                     reason = "Превышено время выполнения"
                     break
+                if progress and reported != len(output) and time.monotonic() >= next_update:
+                    progress(_display(output))
+                    reported = len(output)
+                    next_update = time.monotonic() + .1
                 if not selector.get_map():
                     if process.poll() is not None:
                         break
@@ -105,9 +145,6 @@ def run(workspace, command, cancelled, progress=None, timeout=TIMEOUT, *, system
                     del output[OUTPUT_LIMIT:]
                     reason = "Превышен лимит вывода (64 КиБ)"
                     break
-                if progress and time.monotonic() >= next_update:
-                    progress(_display(output))
-                    next_update = time.monotonic() + .1
     finally:
         kill_group()
         process.wait()

@@ -111,6 +111,89 @@ class TestAgent(unittest.TestCase):
         with self.assertRaises(ValueError):
             shell.run(self.workspace, cmd, threading.Event())
 
+    def test_workspace_interpreter_with_absolute_shebang(self):
+        bin_dir = self.root / ".venv/bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "python").symlink_to("/usr/bin/python3")
+        script = bin_dir / "pip"
+        script.write_text(f"#!{bin_dir}/python\nimport os\nprint(os.getcwd())\n")
+        script.chmod(0o755)
+        result = shell.run(self.workspace, ".venv/bin/pip --version", threading.Event())
+        self.assertEqual(result, {"output": str(self.root) + "\n", "exit_code": 0})
+
+    def test_background_tabs_across_turns(self):
+        workspace = agent.Workspace(self.root, enabled={"run_command"}, confirmation="never")
+        events = []
+        session = agent.Session(workspace, events.append)
+        self.addCleanup(session.cancel)
+
+        def turn(name, **args):
+            tool = {"function": {"name": name, "arguments": args}}
+            stream = FakeStream([{"tool_calls": [tool]}], [{"content": "Done"}])
+            agent.run(stream, "", self.body, workspace, events.append, session)
+            return json.loads(stream.requests[-1]["messages"][-1]["content"])
+
+        first = turn("run_command", command="echo ready; sleep 30", background=True)
+        self.assertTrue(first["running"])
+        ident = first["tab_id"]
+        second = turn("run_command", command="echo second")
+        self.assertNotEqual(second["tab_id"], ident)
+        self.assertEqual(second["output"], "second\n")
+        third = turn("run_command", command="echo third", new_tab=True)
+        self.assertNotEqual(third["tab_id"], second["tab_id"])
+        self.assertEqual(len(turn("terminal_tab", action="list")["tabs"]), 3)
+        self.assertIn("error", turn("run_command", command="touch wrong", tab_id=ident))
+        self.assertFalse((self.root / "wrong").exists())
+        snapshot = turn("terminal_tab", action="read", tab_id=ident)
+        self.assertEqual(snapshot["output"], "ready\n")
+        self.assertTrue(snapshot["running"])
+        self.assertTrue(any(isinstance(e, agent.CommandEvent) and e.select and e.tab.id == ident for e in events))
+        other = agent.Session(workspace, events.append)
+        self.assertIn("error", other.control({"action": "read", "tab_id": ident}, threading.Event()))
+        stopped = turn("terminal_tab", action="stop", tab_id=ident)
+        self.assertFalse(stopped["running"])
+        self.assertIn("stopped", stopped)
+        self.assertEqual(turn("run_command", command="echo reused", tab_id=ident)["output"], "reused\n")
+        session.close(session.tabs[ident])
+        self.assertIn("error", turn("terminal_tab", action="read", tab_id=ident))
+
+    def test_terminal_permissions_and_validation(self):
+        for args in [{"action": "read"}, {"action": "stop", "tab_id": True},
+                     {"action": "list", "tab_id": 1}, {"action": "start"},
+                     {"action": "read", "tab_id": 1, "wait_seconds": 31}]:
+            with self.assertRaises(ollama.OllamaError):
+                agent.validate({"function": {"name": "terminal_tab", "arguments": args}}, agent.ALL_TOOLS)
+        for args in [{"new_tab": True, "tab_id": 1}, {"background": "false"}, {"tab_id": 0}]:
+            with self.assertRaises(ollama.OllamaError):
+                agent.validate({"function": {"name": "run_command", "arguments": {"command": "ls", **args}}},
+                               agent.ALL_TOOLS)
+        func = {"function": {"name": "terminal_tab", "arguments": {"action": "list"}}}
+        with self.assertRaises(ollama.OllamaError):
+            agent.validate(func, agent.DEFAULT_TOOLS)
+        for mode in ("always", "commands", "files"):
+            self.assertTrue(agent.needs_confirmation(mode, "terminal_tab", {"action": "stop"}))
+        workspace = agent.Workspace(self.root, enabled={"run_command"})
+        session = agent.Session(workspace, lambda event: self.fail("Denied commands cannot open a tab"))
+        start = {"function": {"name": "run_command", "arguments": {"command": "ls", "background": True}}}
+        stream = FakeStream([{"tool_calls": [func, start]}], [{"content": "Done"}])
+        agent.run(stream, "", self.body, workspace,
+                  lambda e: e.decide(False) if isinstance(e, agent.Approval) else None, session)
+        self.assertFalse(session.tabs)
+
+    def test_stop_one_turn_and_close_session(self):
+        session = agent.Session(self.workspace, lambda _: None)
+        self.addCleanup(session.cancel)
+        old, new = threading.Event(), threading.Event()
+        args = {"command": "sleep 30", "background": True}
+        one = session.tabs[session.run(args, old)["tab_id"]]
+        two = session.tabs[session.run(args, new)["tab_id"]]
+        session.cancel(new)
+        self.assertTrue(two.done.wait(2))
+        self.assertFalse(one.done.is_set())
+        session.cancel()
+        self.assertTrue(one.done.wait(2))
+        self.assertIn("error", session.run(args, old))
+
     def test_shell_limits_and_stop(self):
         cancel = threading.Event()
         result = shell.run(self.workspace, "sleep 10", cancel, timeout=.1)
@@ -155,7 +238,7 @@ class TestAgent(unittest.TestCase):
                     commands.append(event)
 
             agent.run(stream, "", self.body, workspace, emit)
-            self.assertEqual(stream.requests[0]["tools"], [agent.COMMAND_SCHEMA])
+            self.assertEqual(stream.requests[0]["tools"], [agent.COMMAND_SCHEMA, agent.TAB_SCHEMA])
             self.assertEqual(len(approvals), 1)
             self.assertEqual(bool(commands), execute)
             self.assertEqual((self.root / path).exists(), execute)

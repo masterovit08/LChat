@@ -132,6 +132,8 @@ Switching models or opening another chat resets workspace access for new request
 
 LChat resolves a folder selected through the document portal to its original host path before starting Bash. This lets scripts such as `.venv/bin/pip` find the absolute interpreter path recorded when the environment was created. Hover over the folder name to check the path. Bash starts with a minimal environment, so use `.venv/bin/python -m pip --version` to check a project's Python.
 
+Manual and agent commands can run `rustc`, `cargo` and other tools installed in `~/.cargo/bin` without sourcing shell profiles. LChat respects absolute `CARGO_HOME` and `RUSTUP_HOME` paths supplied to the app. In **File writes and deletions** mode, automatically approved read-only commands still search only `/usr/bin` and `/bin`.
+
 ### Manual tabs
 
 Click the terminal icon beside **Thinking** or press `` Ctrl+` `` to open the [terminal panel](docs/terminal.png). It appears on the right, or over the chat in narrow windows. Click **+** for another tab in the current folder. Click the folder name to choose a different directory. Each tab keeps its own output, draft and command history.

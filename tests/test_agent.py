@@ -4,6 +4,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from lchat import agent, ollama, shell
 
@@ -207,6 +208,42 @@ class TestAgent(unittest.TestCase):
         script.chmod(0o755)
         result = shell.run(self.workspace, ".venv/bin/pip --version", threading.Event())
         self.assertEqual(result, {"output": str(self.root) + "\n", "exit_code": 0})
+
+    def test_rustup_path_for_manual_and_agent_commands(self):
+        home = self.root.parent / "test home"
+        tools = home / ".cargo/bin"
+        tools.mkdir(parents=True)
+        for name in ("rustc", "cargo", "uname"):
+            script = tools / name
+            script.write_text(f"#!/bin/sh\necho '{name} from user directory'\n")
+            script.chmod(0o755)
+        profile = home / ".bashrc"
+        profile.write_text("exit 99\n")
+        cancelled = threading.Event()
+        workspace = agent.Workspace(self.root, enabled={"run_command"})
+        session = agent.Session(workspace, lambda _: None)
+        self.addCleanup(session.cancel)
+        tab = session.control({"action": "new"}, cancelled)
+        with patch.dict(os.environ, HOME=str(home), PATH="/usr/bin:/bin", BASH_ENV=str(profile),
+                        CARGO_HOME="", RUSTUP_HOME="", CARGO_REGISTRY_TOKEN="test-secret"):
+            manual = shell.run(workspace, "rustc --version", cancelled)
+            self.assertEqual(manual, {"exit_code": 0, "output": "rustc from user directory\n"})
+            result = session.run({**tab, "command": "cargo --version"}, cancelled)
+            self.assertEqual(result["output"], "cargo from user directory\n")
+            restricted = shell.run(workspace, "command -v uname", cancelled, system_path=True)
+            self.assertEqual(restricted["output"], "/usr/bin/uname\n")
+            self.assertEqual(shell.run(workspace, 'echo "$CARGO_REGISTRY_TOKEN"', cancelled)["output"], "\n")
+
+    def test_custom_rustup_directories(self):
+        cargo = self.root.parent / "custom cargo"
+        rustup = self.root.parent / "custom rustup"
+        (cargo / "bin").mkdir(parents=True)
+        script = cargo / "bin/cargo"
+        script.write_text('#!/bin/sh\necho "$CARGO_HOME:$RUSTUP_HOME"\n')
+        script.chmod(0o755)
+        with patch.dict(os.environ, CARGO_HOME=str(cargo), RUSTUP_HOME=str(rustup), PATH="/usr/bin:/bin"):
+            result = shell.run(self.workspace, "cargo --version", threading.Event())
+            self.assertEqual(result, {"exit_code": 0, "output": f"{cargo}:{rustup}\n"})
 
     def test_commands_and_tab_navigation_across_turns(self):
         workspace = agent.Workspace(self.root, enabled={"run_command"}, confirmation="never")

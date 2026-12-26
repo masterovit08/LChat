@@ -64,13 +64,33 @@ def host_path(root, fd):
     return root
 
 
-def _launch(workspace, fd, command, system_path):
+def _command_env(system_path):
     # Keep application tokens, BASH_ENV and exported functions out of both shells.
     env = {key: os.environ[key] for key in ("HOME", "USER", "LOGNAME", "LANG")
            if key in os.environ}
     env.update(TERM="dumb", NO_COLOR="1")
-    env["PATH"] = "/usr/bin:/bin" if system_path else (
-        "/usr/local/bin:/usr/bin:/bin" if FLATPAK else os.environ.get("PATH", os.defpath))
+    if system_path:
+        # Automatically allowed read-only commands must resolve to system binaries.
+        env["PATH"] = "/usr/bin:/bin"
+        return env
+
+    path = "/usr/local/bin:/usr/bin:/bin" if FLATPAK else os.environ.get("PATH") or os.defpath
+    for key in ("CARGO_HOME", "RUSTUP_HOME"):
+        value = os.environ.get(key, "")
+        if os.path.isabs(value) and os.pathsep not in value:
+            env[key] = value
+    # Desktop launches may miss rustup's PATH entry. The directory can exist
+    # only on the host, so don't check its existence inside the sandbox.
+    cargo_home = env.get("CARGO_HOME") or os.path.join(env.get("HOME", ""), ".cargo")
+    cargo_bin = os.path.join(cargo_home, "bin")
+    if os.path.isabs(cargo_bin) and os.pathsep not in cargo_bin and cargo_bin not in path.split(os.pathsep):
+        path = cargo_bin + os.pathsep + path
+    env["PATH"] = path
+    return env
+
+
+def _launch(workspace, fd, command, system_path):
+    env = _command_env(system_path)
     bash = ["/usr/bin/bash", "--noprofile", "--norc", "-c"]
     options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                    stderr=subprocess.STDOUT, start_new_session=True)

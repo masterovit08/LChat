@@ -56,6 +56,48 @@ print("тест")
         self.assertEqual(saved.thinking.rendered, thinking.rendered)
         self.assertEqual(saved.body.get_first_child().get_text(), "Done")
 
+    def test_indented_reasoning_is_prose(self):
+        from lchat.conversation import Answer
+
+        for indent in ("    ", "\t", "        "):
+            with self.subTest(indent=indent):
+                message = {"model": "Test", "content": "", "thinking": "\n" + indent + "**План**"}
+                answer = Answer(message, True, None)
+                self.assertEqual(answer.thinking.rendered[0]["type"], "paragraph")
+                self.assertEqual(answer.thinking.get_first_child().get_text(), "План")
+                message["thinking"] += f"\n\n{indent}- Проверить\n{indent}- Ответить\n\nИтог."
+                answer.update(message)
+                self.assertEqual([t["type"] for t in answer.thinking.rendered], ["paragraph", "list", "paragraph"])
+                message["content"] = "    print(42)"
+                saved = Answer(message, False, None)
+                self.assertEqual(saved.thinking.rendered, answer.thinking.rendered)
+                self.assertEqual(saved.body.rendered[0]["type"], "block_code")
+
+        mixed = self.md.parse_reasoning("    Первое.\n\n        **Второе.**\n\n    Третье.")
+        self.assertEqual([t["type"] for t in mixed], ["paragraph"] * 3)
+
+    def test_reasoning_preserves_fenced_code(self):
+        from lchat.conversation import Answer
+
+        text = "Сначала проверю.\n\n    **Пример:**\n\n    ```python\n    if ok:\n        run()\n    ```"
+        message = {"model": "Test", "content": "", "thinking": text,
+                   "steps": [{"kind": "thinking", "start": 0, "end": len(text)}]}
+        answer = Answer(message, False, None)
+        tokens = answer.thinking.rendered
+        self.assertEqual([t["type"] for t in tokens], ["paragraph", "paragraph", "block_code"])
+        self.assertEqual(tokens[-1]["attrs"]["info"], "python")
+        self.assertEqual(tokens[-1]["raw"].rstrip(), "if ok:\n    run()")
+        self.assertEqual(message["thinking"], text)
+
+    def test_whole_reasoning_in_markdown_fence(self):
+        from lchat.conversation import ThinkingText
+
+        thinking = ThinkingText(True)
+        thinking.update("```markdown\n## План\n\n**Проверка**\n```")
+        self.assertEqual([t["type"] for t in thinking.rendered], ["heading", "paragraph"])
+        thinking.update("Пример:\n\n```markdown\n## Заголовок\n```")
+        self.assertEqual([t["type"] for t in thinking.rendered], ["paragraph", "block_code"])
+
     def test_streaming_paragraph_can_become_markdown(self):
         rendered = self.md.Markdown(streaming=True)
         text = "plain " * 500

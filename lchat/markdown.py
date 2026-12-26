@@ -2,6 +2,7 @@
 
 import html
 import re
+from textwrap import dedent
 from urllib.parse import urlsplit
 
 import mistune
@@ -22,6 +23,29 @@ COLORS = ((Comment, "#a0a6bc"), (Keyword, "#c8a4ff"), (Name.Builtin, "#89defa"),
           (Number, "#ffac8c"), (String, "#a6e3af"), (Name.Decorator, "#f9a4cd"))
 SHELL_COLORS = COLORS + ((Name.Variable, "#ffcb86"), (Name.Attribute, "#c8a4ff"),
                          (Punctuation, "#85d1fb"), (Generic.Prompt, "#a6e3af"))
+
+
+def reasoning_blocks(source):
+    """Treat indentation alone as prose in reasoning, including mixed indent levels."""
+    pending = list(reversed(parse(source)))
+    while pending:
+        token = pending.pop()
+        if token["type"] == "block_code" and token.get("style") == "indent":
+            # Mistune has removed one indent level. Keep relative indentation
+            # for nested lists and code inside explicit fences.
+            pending.extend(reversed(parse(dedent(token["raw"]))))
+        elif token["type"] != "blank_line":
+            yield token
+
+
+def parse_reasoning(source):
+    """Unwrap a Markdown fence only when it encloses the entire reasoning section."""
+    tokens = list(reasoning_blocks(source))
+    if len(tokens) == 1 and tokens[0]["type"] == "block_code":
+        info = tokens[0].get("attrs", {}).get("info", "").strip().lower()
+        if info in ("markdown", "md"):
+            return reasoning_blocks(tokens[0]["raw"])
+    return tokens
 
 
 def safe_link(url):
@@ -229,16 +253,17 @@ def plain_paragraph(token):
 class Markdown(Gtk.Box):
     """Keep unchanged blocks mounted while Ollama is streaming."""
 
-    def __init__(self, *, streaming=False):
+    def __init__(self, *, streaming=False, parser=parse):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12,
                          hexpand=True, css_classes=["markdown"])
         self.rendered = []
         self.streaming = streaming
+        self.parser = parser
 
     def update(self, source):
         source = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "�", source)
         try:
-            tokens = [t for t in parse(source) if t["type"] != "blank_line"]
+            tokens = [t for t in self.parser(source) if t["type"] != "blank_line"]
             self._sync(tokens)
         except (ValueError, KeyError, TypeError, RecursionError, IndexError):
             self._sync([{"type": "text", "raw": source}])

@@ -3,7 +3,7 @@ from pathlib import Path
 
 from .i18n import tr
 from . import agent, dialogs, ollama, shell, timeline
-from .markdown import Markdown
+from .markdown import Markdown, parse_reasoning
 from .ui import (ART, CENTER, END, START, Adw, Gdk, GLib, Gtk, Pango, button, clear, column,
                  copy_button, icon, label, row, scroll, truncated)
 
@@ -468,14 +468,14 @@ def tool_row(entry):
 
 class ThinkingText(Markdown):
     def __init__(self, active):
-        super().__init__(streaming=active)
+        super().__init__(streaming=active, parser=parse_reasoning)
         self.add_css_class("thinking-text")
-        self.length = 0
+        self.source = ""
 
     def update(self, text):
-        if len(text) == self.length:
+        if text == self.source:
             return
-        self.length = len(text)
+        self.source = text
         super().update(text.strip("\r\n"))
 
 

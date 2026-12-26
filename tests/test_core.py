@@ -26,7 +26,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.end_headers()
         if self.path.endswith("/api/show"):
-            self.wfile.write(b'{"capabilities":["completion","tools"]}' if body["model"] == "b:2"
+            self.wfile.write(b'{"capabilities":["completion","tools","thinking"],'
+                             b'"thinking":{"values":[false,true],"default":false}}' if body["model"] == "b:2"
                              else b'{"capabilities":["completion"]}')
             return
         self.server.body = body
@@ -62,9 +63,11 @@ class TestTransport(unittest.TestCase):
         self.assertEqual(self.httpd.request_path, "/ollama/api/tags")
 
     def test_tools_capability_and_unrequested_call(self):
-        self.assertIn("tools", ollama.capabilities(self.server, "b:2"))
+        features = ollama.model_features(self.server, "b:2")
+        self.assertIn("tools", features["capabilities"])
+        self.assertIs(ollama.thinking_default(features), False)
         self.assertEqual(self.httpd.request_path, "/ollama/api/show")
-        self.assertNotIn("tools", ollama.capabilities(self.server, "a:1"))
+        self.assertNotIn("tools", ollama.model_features(self.server, "a:1")["capabilities"])
         self.httpd.reply = b'{"message":{"tool_calls":[{}]},"done":true}\n'
         with self.assertRaises(ollama.OllamaError):
             ollama.Stream().run(self.server, {}, lambda _: None)
@@ -93,8 +96,15 @@ class TestTransport(unittest.TestCase):
             {"role": "user", "content": "test\n\n--- a.txt ---\nsource", "images": ["abcd"]},
         ])
         self.assertEqual(self.httpd.body["options"], {"temperature": .2, "num_ctx": 8192})
+        self.assertNotIn("think", self.httpd.body)
         self.assertEqual(events[1]["message"]["content"], "**Hello**")
         self.assertTrue(events[-1]["done"])
+
+    def test_thinking_capabilities(self):
+        self.assertIsNone(ollama.thinking_default({"capabilities": ["tools"]}))
+        self.assertIsNone(ollama.thinking_default({"capabilities": ["thinking"], "thinking": {"values": [False]}}))
+        self.assertTrue(ollama.thinking_default({"capabilities": ["thinking"]}))
+        self.assertTrue(ollama.thinking_default({"thinking": {"values": ["low", "high"], "default": "high"}}))
 
     def test_error_and_truncated_stream(self):
         for body in [b'{"error":"missing model"}\n', b'{"message":{"content":"incomplete"}}\n',
@@ -159,6 +169,107 @@ class TestTransport(unittest.TestCase):
         return window, directory, wait_until
 
     @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    def test_thinking_controls(self):
+        from lchat import dialogs
+        from lchat.conversation import Answer
+        from lchat.ui import Adw, Gtk
+
+        def widgets(parent):
+            child = parent.get_first_child()
+            while child:
+                yield child
+                yield from widgets(child)
+                child = child.get_next_sibling()
+
+        window, directory, wait_until = self.open_window()
+        window.select_model("b:2")
+        button = window.composer.agent_button
+        menu = window.composer.agent_menu
+        wait_until(button.get_sensitive)
+        button.popup()
+        wait_until(menu.get_visible)
+        self.assertTrue(menu.thinking.get_sensitive())
+        self.assertFalse(menu.thinking.get_active())
+        menu.thinking.set_active(True)
+        button.popdown()
+        self.assertIsNone(window.workspace)
+        self.httpd.reply = (b'{"message":{"thinking":"reason "}}\n' * 2048
+                            + b'{"message":{"content":"answer"},"done":true}\n')
+        window.composer.insert("Test")
+        window.send()
+        wait_until(lambda: window.answer.disclosure.get_visible())
+        self.assertTrue(window.busy)
+        self.assertTrue(window.answer.wait.get_mapped())
+        self.assertTrue(window.answer.disclosure.get_expanded())
+        self.assertLessEqual(len(window.answer.thinking.tail.get_text()), 2048)
+        window.answer.disclosure.set_expanded(False)
+        wait_until(lambda: not window.busy)
+        self.assertIs(self.httpd.body["think"], True)
+        self.assertNotIn("tools", self.httpd.body)
+        self.assertFalse(window.answer.disclosure.get_expanded())
+        window.open_chat(window.chat["id"])
+        self.assertTrue(window.answer.disclosure.get_expanded())
+        self.httpd.reply = b'{"message":{"content":"answer"},"done":true}\n'
+
+        def display_settings(show, expanded):
+            dialogs.preferences(window)
+            dialog = window.get_visible_dialog()
+            switch = next(w for w in widgets(dialog) if isinstance(w, Adw.SwitchRow))
+            combo = next(w for w in widgets(dialog) if isinstance(w, Adw.ComboRow)
+                         and w.get_title() == "Состояние по умолчанию")
+            switch.set_active(show)
+            self.assertEqual(combo.get_sensitive(), show)
+            if show:
+                combo.set_selected(0 if expanded else 1)
+            save = next(w for w in widgets(dialog) if isinstance(w, Gtk.Button) and w.get_label() == "Применить")
+            save.emit("clicked")
+            wait_until(lambda: not window.get_visible_dialog())
+
+        display_settings(True, False)
+        self.assertFalse(window.answer.disclosure.get_expanded())
+        display_settings(False, False)
+        self.assertFalse(any(isinstance(w, Gtk.Expander) for w in widgets(window.answer)))
+        self.assertEqual(window.answer.body.get_first_child().get_text(), "answer")
+        self.assertTrue(window.thinking_mode)
+        self.assertEqual(window.chat["messages"][-1]["thinking"], "reason " * 2048)
+        display_settings(True, True)
+        self.assertTrue(window.answer.disclosure.get_expanded())
+        self.assertEqual(window.answer.thinking.get_first_child().get_text(), ("reason " * 2048).strip())
+        menu.thinking.set_active(False)
+        window.retry()
+        wait_until(lambda: not window.busy)
+        self.assertIs(self.httpd.body["think"], False)
+        window.models["c"] = {"capabilities": ["thinking"], "thinking": {"values": [False, True]}}
+        window.select_model("c")
+        menu.refresh()
+        self.assertTrue(button.get_sensitive())
+        self.assertTrue(menu.thinking.get_active())
+        self.assertFalse(menu.tool_box.get_visible())
+        window.select_model("b:2")
+        menu.refresh()
+        self.assertFalse(menu.thinking.get_active())
+        self.assertTrue(menu.tool_box.get_visible())
+        window.select_model("a:1")
+        menu.refresh()
+        self.assertFalse(menu.thinking.get_sensitive())
+        window.retry()
+        wait_until(lambda: not window.busy)
+        self.assertNotIn("think", self.httpd.body)
+
+        message = {"model": "b:2", "content": "", "thinking": "", "steps": []}
+        answer = Answer(message, True, None, show_thinking=False)
+        spinner = answer.wait.get_first_child()
+        self.assertIsInstance(spinner, Adw.Spinner)
+        message.update(thinking="reason", steps=[{"kind": "thinking", "start": 0, "end": 6}])
+        answer.update(message)
+        self.assertTrue(answer.wait.get_visible())
+        self.assertFalse(answer.flow.get_visible())
+        answer.wait.set_visible(False)
+        answer.show_tool({"name": "read_file", "path": "notes"})
+        self.assertTrue(answer.wait.get_visible())
+        self.assertIs(answer.wait.get_first_child(), spinner)
+
+    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
     def test_agent_timeline(self):
         from lchat.conversation import Answer
         from lchat.ui import Gtk
@@ -182,6 +293,7 @@ class TestTransport(unittest.TestCase):
         window, directory, wait_until = self.open_window()
         window.select_model("b:2")
         wait_until(window.composer.agent_button.get_sensitive)
+        window.composer.agent_menu.thinking.set_active(True)
         window.set_workspace(directory.name)
         wait_until(lambda: window.workspace)
         window.workspace.confirmation = "never"
@@ -202,6 +314,7 @@ class TestTransport(unittest.TestCase):
         job = window.jobs[ident]
         wait_until(lambda: job.pending)
         self.assertEqual(job.pending.args["question"], "Which format?")
+        self.assertIs(self.httpd.body["think"], True)
         self.assertIn("I will check.", labels(window.answer.flow))
         self.assertIn("Found notes.", labels(window.answer.flow))
         card = window.messages.get_last_child()
@@ -226,6 +339,9 @@ class TestTransport(unittest.TestCase):
         option.emit("clicked")
         wait_until(lambda: not window.busy)
         self.assertEqual(json.loads(self.httpd.body["messages"][-1]["content"]), {"answer": "English"})
+        self.assertIs(self.httpd.body["think"], True)
+        self.assertEqual([w.get_expanded() for w in widgets(window.answer.flow) if isinstance(w, Gtk.Expander)],
+                         [False, True])
         window.open_chat(ident)
         saved = window.chat["messages"][-1]
         self.assertEqual([s["kind"] for s in saved["steps"]],
@@ -249,6 +365,11 @@ class TestTransport(unittest.TestCase):
         self.assertTrue(previous.disclosure.get_expanded())
         self.assertTrue(previous.thinking.has_css_class("thinking-text"))
         self.assertIn("Прочитать файл · notes — Выполнено", labels(previous))
+        hidden = Answer(saved, False, None, show_thinking=False)
+        self.assertFalse(any(isinstance(w, Gtk.Expander) for w in widgets(hidden)))
+        self.assertEqual([s for s in labels(hidden) if s in ordered], ordered)
+        collapsed = Answer(saved, False, None, expand_thinking=False)
+        self.assertFalse(any(w.get_expanded() for w in widgets(collapsed) if isinstance(w, Gtk.Expander)))
         exported = export_markdown(window.chat)
         self.assertIn("Which format?\n\n## Вы\n\nCustom format", exported)
         self.assertNotIn("first thought", exported)
@@ -655,7 +776,9 @@ class TestStore(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             store = Store(directory)
             store.select("http://a", "one")
-            store.preferences(accent="teal")
+            store.set_thinking_mode("http://a", "one", False)
+            store.set_thinking_mode("http://b", "one", True)
+            store.preferences(accent="teal", show_thinking=False, expand_thinking=False)
             chat = dict(server="http://a", title="Тест", model="one", messages=[
                 {"role": "user", "content": "Задача"},
                 {"role": "assistant", "model": "one", "content": "**Ответ**"},
@@ -664,6 +787,11 @@ class TestStore(unittest.TestCase):
             store.db.close()
             store = Store(directory)
             self.assertEqual(store.settings["accent"], "teal")
+            self.assertFalse(store.settings["show_thinking"])
+            self.assertFalse(store.settings["expand_thinking"])
+            self.assertIs(store.thinking_mode("http://a", "one"), False)
+            self.assertIs(store.thinking_mode("http://b", "one"), True)
+            self.assertIsNone(store.thinking_mode("http://a", "two"))
             self.assertEqual(store.settings["models"]["http://a"], "one")
             store.select("http://b", "two")
             self.assertFalse(store.history("http://b"))

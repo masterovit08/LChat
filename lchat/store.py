@@ -23,6 +23,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
         """)
         self.settings = dict(server=DEFAULT_SERVER, models={}, temperature=0.7,
+                             thinking_modes={}, show_thinking=True, expand_thinking=True,
                              system="", context=0, theme=0, accent="purple", language=DEFAULT_LANGUAGE)
         for row in self.db.execute("SELECT * FROM settings"):
             self.settings[row["key"]] = json.loads(row["value"])
@@ -37,6 +38,13 @@ class Store:
 
     def select(self, server, model):
         self.preferences(server=server, models={**self.settings["models"], server: model})
+
+    def thinking_mode(self, server, model):
+        return self.settings["thinking_modes"].get(server, {}).get(model)
+
+    def set_thinking_mode(self, server, model, enabled):
+        modes = self.settings["thinking_modes"]
+        self.preferences(thinking_modes={**modes, server: {**modes.get(server, {}), model: enabled}})
 
     def history(self, server):
         return self.db.execute(

@@ -127,7 +127,16 @@ class AgentMenu(Gtk.Popover):
         self.window = window
         self.checks = {}
         self.syncing = False
-        box = column(3, width_request=254)
+        panel = column(3, width_request=254)
+        line = row(10, margin_start=8)
+        line.append(icon("bulb"))
+        line.append(label("Thinking"))
+        self.thinking = Gtk.CheckButton(child=line, css_classes=["tool-choice"])
+        self.thinking.connect("toggled", self.toggle_thinking)
+        panel.append(self.thinking)
+        self.tool_box = box = column(3)
+        panel.append(box)
+        box.append(Gtk.Separator(margin_top=3, margin_bottom=3))
         box.append(label(tr("Инструменты агента"), "heading", margin_start=10, margin_top=6, margin_bottom=4))
         line = row(10)
         line.append(icon("folder"))
@@ -171,13 +180,20 @@ class AgentMenu(Gtk.Popover):
         off.connect("clicked", self.disable)
         self.footer.append(off)
         box.append(self.footer)
-        self.set_child(scroll(box, max_content_height=470, propagate_natural_height=True,
+        self.set_child(scroll(panel, max_content_height=540, propagate_natural_height=True,
                               propagate_natural_width=True))
         self.connect("show", self.refresh)
 
     def refresh(self, *_):
         workspace = self.window.agent_settings
         self.syncing = True
+        info = self.window.models.get(self.window.model, {})
+        self.tool_box.set_visible(ollama.supports_tools(info))
+        thinking = self.window.thinking_mode
+        self.thinking.set_sensitive(thinking is not None)
+        self.thinking.set_active(bool(thinking))
+        self.thinking.set_tooltip_text(tr("Включать рассуждения модели для следующих запросов.")
+                                      if thinking is not None else tr("Модель не поддерживает Thinking."))
         full = bool(workspace and workspace.full_access)
         self.storage_mark.set_visible(full)
         self.storage_button.set_sensitive(not full)
@@ -188,6 +204,12 @@ class AgentMenu(Gtk.Popover):
         self.confirmation.set_selected(list(agent.CONFIRMATIONS).index(mode))
         self.footer.set_visible(bool(workspace))
         self.syncing = False
+
+    def toggle_thinking(self, check):
+        if self.syncing or self.window.busy or not check.get_sensitive():
+            return
+        self.window.store.set_thinking_mode(self.window.server, self.window.model, check.get_active())
+        self.window.composer.update()
 
     def change_confirmation(self, dropdown, *_):
         if self.syncing or self.window.busy or not self.window.agent_settings:
@@ -681,6 +703,16 @@ def preferences(window):
     look.add(Adw.PreferencesRow(child=accent_picker(window), activatable=False, selectable=False))
     dialog.connect("closed", lambda _: window.set_accent(settings["accent"]))
     body.append(look)
+    reasoning = Adw.PreferencesGroup(title=tr("Рассуждения"))
+    show = Adw.SwitchRow(title=tr("Показывать рассуждения"), active=settings["show_thinking"])
+    reasoning.add(show)
+    expand = Adw.ComboRow(title=tr("Состояние по умолчанию"), model=Gtk.StringList.new(
+        [tr("Развёрнуты"), tr("Свёрнуты")]))
+    expand.set_selected(0 if settings["expand_thinking"] else 1)
+    expand.set_sensitive(show.get_active())
+    show.connect("notify::active", lambda *_: expand.set_sensitive(show.get_active()))
+    reasoning.add(expand)
+    body.append(reasoning)
     group = Adw.PreferencesGroup(title=tr("Генерация"), description=tr("Для всех следующих запросов"))
     temp = Adw.SpinRow.new_with_range(0, 2, 0.1)
     temp.set_title(tr("Температура"))
@@ -703,13 +735,20 @@ def preferences(window):
         buf = text.get_buffer()
         code = languages[language.get_selected()]
         changed = code != settings["language"]
+        expanded = expand.get_selected() == 0
+        display_changed = show.get_active() != settings["show_thinking"] or expanded != settings["expand_thinking"]
+        if expanded != settings["expand_thinking"]:
+            window.reasoning_states.clear()
         window.store.preferences(theme=theme.get_selected(), accent=window.accent, language=code,
+                                 show_thinking=show.get_active(), expand_thinking=expanded,
                                  system=buf.get_text(*buf.get_bounds(), False),
                                  temperature=round(temp.get_value(), 2), context=sizes[context.get_selected()])
         window.update_theme()
         dialog.close()
         if changed:
             window.update_language()
+        elif display_changed:
+            window.render()
 
     save.connect("clicked", apply)
     dialog.present(window)

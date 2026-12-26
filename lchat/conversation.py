@@ -4,7 +4,7 @@ from pathlib import Path
 from .i18n import tr
 from . import agent, dialogs, ollama, shell, timeline
 from .markdown import Markdown
-from .ui import (ART, CENTER, END, START, Gdk, GLib, Gtk, Pango, button, clear, column,
+from .ui import (ART, CENTER, END, START, Adw, Gdk, GLib, Gtk, Pango, button, clear, column,
                  copy_button, icon, label, row, scroll, truncated)
 
 
@@ -119,7 +119,8 @@ class Composer(Gtk.Box):
         self.attach.set_sensitive(len(self.files) < 4)
         info = self.window.models.get(self.window.model, {})
         supported = ollama.supports_tools(info)
-        self.agent_button.set_sensitive(supported and not busy)
+        thinking = self.window.thinking_mode
+        self.agent_button.set_sensitive((supported or thinking is not None) and not busy)
         workspace = self.window.agent_settings
         if self.window.pending_workspace:
             self.agent_button.remove_css_class("enabled")
@@ -131,6 +132,13 @@ class Composer(Gtk.Box):
             tip = tr("Рабочая папка: {}\n").format("/" if workspace.full_access else workspace.name)
             tip += tr("Подтверждения: {}\n").format(tr(agent.CONFIRMATIONS[workspace.confirmation]))
             tip += tr("Нажмите, чтобы изменить настройки или отключить агента.")
+        elif not supported and thinking is not None:
+            self.agent_label.set_text("Thinking")
+            if thinking:
+                self.agent_button.add_css_class("enabled")
+            else:
+                self.agent_button.remove_css_class("enabled")
+            tip = tr("Включать рассуждения модели для следующих запросов.")
         else:
             self.agent_button.remove_css_class("enabled")
             self.agent_label.set_text(tr("Агент"))
@@ -409,14 +417,51 @@ def tool_row(entry):
     return line
 
 
+class ThinkingText(Gtk.Box):
+    """Keep the cost of wrapping each new reasoning chunk bounded while streaming."""
+
+    def __init__(self, active):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, margin_top=8,
+                         css_classes=["thinking-text", "dim-label"])
+        self.active = active
+        self.length = self.offset = 0
+        self.add_label()
+
+    def add_label(self):
+        self.tail = label("", wrap=True, selectable=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
+        self.append(self.tail)
+
+    def update(self, text):
+        if len(text) == self.length:
+            return
+        self.length = len(text)
+        text = text.strip()
+        # A single growing label forces GTK to lay out the entire reply on every
+        # frame. Freeze completed sections; finished replies use one selectable label.
+        while self.active and len(text) - self.offset > 2048:
+            start, end = self.offset + 1024, self.offset + 2048
+            cut = text.rfind("\n", start, end)
+            if cut < 0:
+                cut = text.rfind(" ", start, end)
+            if cut < 0:
+                cut = end
+            self.tail.set_text(text[self.offset:cut])
+            self.offset = cut + int(text[cut].isspace())
+            self.add_label()
+        self.tail.set_text(text[self.offset:])
+
+
 class Answer(Gtk.Box):
-    def __init__(self, message, active, retry):
+    def __init__(self, message, active, retry, *, show_thinking=True, expand_thinking=True, states=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         head = row(9)
         head.append(icon("logo", 30))
         head.append(truncated(message["model"], "heading"))
         self.append(head)
         self.active = active
+        self.show_thinking = show_thinking
+        self.expand_thinking = expand_thinking
+        self.reasoning_states = states if states is not None else {}
         self.flow = column(12)
         self.append(self.flow)
         self.rendered = 0
@@ -428,11 +473,13 @@ class Answer(Gtk.Box):
                 for entry in message["actions"]:
                     actions.append(tool_row(entry))
                 self.flow.append(actions)
-            self.add_thinking()
+            if self.show_thinking:
+                self.add_thinking()
             self.body = Markdown()
             self.flow.append(self.body)
         self.wait = row(8)
-        self.wait.append(Gtk.Spinner(spinning=active))
+        if active:
+            self.wait.append(Adw.Spinner(width_request=18, height_request=18, valign=CENTER))
         self.state = label(tr("Готовлю ответ…"), "dim-label", wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
         self.wait.append(self.state)
         self.wait.set_visible(active)
@@ -456,9 +503,16 @@ class Answer(Gtk.Box):
         self.append(actions)
 
     def add_thinking(self):
-        self.thinking = label("", "thinking-text", "dim-label", wrap=True, selectable=True, margin_top=8,
-                              wrap_mode=Pango.WrapMode.WORD_CHAR)
-        self.disclosure = Gtk.Expander(label=tr("Рассуждения"), child=self.thinking, expanded=True)
+        # Keep manual changes when the view is rebuilt at the end of generation.
+        states, index = self.reasoning_states, self.rendered
+
+        def remember(widget, _):
+            states[index] = widget.get_expanded()
+
+        self.thinking = ThinkingText(self.active)
+        self.disclosure = Gtk.Expander(label=tr("Рассуждения"), child=self.thinking,
+                                       expanded=states.get(index, self.expand_thinking))
+        self.disclosure.connect("notify::expanded", remember)
         self.flow.append(self.disclosure)
 
     def show_tool(self, entry):
@@ -478,10 +532,10 @@ class Answer(Gtk.Box):
                     self.body = Markdown()
                     self.flow.append(self.body)
                 self.body.update(timeline.text_for(message, step))
-            elif kind == "thinking":
+            elif kind == "thinking" and self.show_thinking:
                 if i == self.rendered:
                     self.add_thinking()
-                self.thinking.set_text(timeline.text_for(message, step).strip())
+                self.thinking.update(timeline.text_for(message, step))
             elif kind == "action":
                 if self.last_kind != "action":
                     self.actions = column(6, css_classes=["tool-log"])
@@ -501,20 +555,22 @@ class Answer(Gtk.Box):
                     self.flow.append(label(tr("Вопрос пропущен"), "dim-label", halign=END))
             self.rendered = i + 1
             self.last_kind = kind
-        self.flow.set_visible(bool(self.rendered))
+        self.flow.set_visible(self.flow.get_first_child() is not None)
         self.wait.set_visible(self.active and (self.last_kind != "content" or steps[-1].get("progress", False)))
         self.state.remove_css_class("tool-text")
-        self.state.set_text(tr("Размышляю…") if self.last_kind == "thinking" else tr("Готовлю ответ…"))
+        thinking = self.show_thinking and self.last_kind == "thinking"
+        self.state.set_text(tr("Размышляю…") if thinking else tr("Готовлю ответ…"))
 
     def update(self, message):
         if "steps" in message:
             self.update_steps(message)
             return
-        thinking = message.get("thinking")
-        self.disclosure.set_visible(bool(thinking))
-        if thinking:
-            self.thinking.set_text(thinking.strip())
-            self.state.set_text(tr("Размышляю…"))
+        if self.show_thinking:
+            thinking = message.get("thinking")
+            self.disclosure.set_visible(bool(thinking))
+            if thinking:
+                self.thinking.update(thinking)
+                self.state.set_text(tr("Размышляю…"))
         text = message["content"]
         self.body.set_visible(bool(text))
         self.wait.set_visible(bool(self.wait.get_visible() and not text))

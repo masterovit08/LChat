@@ -81,15 +81,20 @@ def models(server):
         conn.close()
 
 
-def capabilities(server, model):
-    """Some Ollama versions only provide model capabilities through /api/show."""
+def model_features(server, model):
+    """Keep only the capabilities and thinking controls from /api/show."""
     conn, path = _connect(server, 8)
     try:
         conn.request("POST", path + "show", json.dumps({"model": model}).encode(),
                      {"Content-Type": "application/json"})
         with _response(conn) as response:
-            values = _decode(response.read(8 * 1024 * 1024)).get("capabilities")
-        return values if isinstance(values, list) else []
+            data = _decode(response.read(8 * 1024 * 1024))
+        features = {}
+        if isinstance(data.get("capabilities"), list):
+            features["capabilities"] = data["capabilities"]
+        if isinstance(data.get("thinking"), dict):
+            features["thinking"] = data["thinking"]
+        return features
     finally:
         conn.close()
 
@@ -99,7 +104,20 @@ def supports_tools(info):
     return isinstance(values, list) and "tools" in values
 
 
-def payload(model, messages, settings):
+def thinking_default(info):
+    """Return the model's initial switch state, or None when thinking isn't supported."""
+    meta = info.get("thinking")
+    if isinstance(meta, dict) and isinstance(meta.get("values"), list):
+        if not any(v is True or isinstance(v, str) and v for v in meta["values"]):
+            return None
+        return meta.get("default") not in (False, "off", "none")
+    capabilities = info.get("capabilities")
+    if isinstance(capabilities, list) and "thinking" in capabilities:
+        return True
+    return None
+
+
+def payload(model, messages, settings, *, think=None):
     history = []
     if settings["system"].strip():
         history.append({"role": "system", "content": settings["system"].strip()})
@@ -118,7 +136,10 @@ def payload(model, messages, settings):
     options = {"temperature": settings["temperature"]}
     if settings["context"]:
         options["num_ctx"] = settings["context"]
-    return {"model": model, "messages": history, "options": options, "stream": True}
+    body = {"model": model, "messages": history, "options": options, "stream": True}
+    if think is not None:
+        body["think"] = think
+    return body
 
 
 def error_text(exc):

@@ -56,6 +56,12 @@ LChat supports HTTP, HTTPS and reverse proxy paths. It does not support password
 - **Appearance:** Choose a light, dark or system theme and one of nine accent colors, or use the system accent. Preview colors live, then click **Apply** to save. Closing Settings discards unapplied changes.
 - **Generation:** Temperature, context size and the system prompt apply to future requests across all chats.
 
+### Thinking and reasoning
+
+Open the [tools menu](docs/tools.png) beside the paperclip and toggle **Thinking** to ask the model to enable or disable reasoning. No workspace is required. For reasoning models without tools, the button itself reads **Thinking**. LChat uses Ollama's default until you change the switch, then remembers your choice for each model on each server. Some models can only reduce reasoning to their lowest level.
+
+Under [Settings → Reasoning](docs/palette.png), choose whether to show reasoning in chats and whether blocks start **Expanded** (the default) or **Collapsed**. Hiding reasoning leaves generation unchanged. The text stays in local history, so you can show it again later.
+
 ## Agent mode
 
 1. Choose a model that supports tools. The **Agent** button beside the paperclip becomes available when Ollama reports the `tools` capability through `/api/tags` or `/api/show`.

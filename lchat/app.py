@@ -13,14 +13,14 @@ from .ui import (ACCENTS, Adw, CENTER, Gdk, Gio, GLib, Gtk, button, clear, colum
 
 
 class Job:
-    def __init__(self, chat, settings, workspace=None, cloud=False, session=None):
+    def __init__(self, chat, settings, workspace=None, cloud=False, session=None, *, think=None):
         self.chat = chat
         self.events = queue.SimpleQueue()
         self.stream = ollama.Stream()
         history = chat["messages"][:-1]
         if workspace:
             history = [msg for msg in history if msg.get("workspace_key") == workspace.key]
-        self.body = ollama.payload(chat["model"], history, settings)
+        self.body = ollama.payload(chat["model"], history, settings, think=think)
         self.workspace = workspace
         self.session = session
         self.cloud = cloud
@@ -41,9 +41,11 @@ class Job:
         finally:
             self.events.put(None)
 
-    def collect(self):
+    def collect(self, limit=None):
         message = self.chat["messages"][-1]
-        while not self.events.empty():
+        while limit != 0 and not self.events.empty():
+            if limit is not None:
+                limit -= 1
             event = self.events.get()
             if event is None:
                 if not (message["content"].strip() or message.get("error")):
@@ -382,7 +384,7 @@ class Window(Adw.ApplicationWindow):
             if item["id"] in self.jobs and self.jobs[item["id"]].pending:
                 line.append(icon("dialog-question"))
             elif item["id"] in self.jobs:
-                line.append(Gtk.Spinner(spinning=True))
+                line.append(Adw.Spinner(width_request=16, height_request=16, valign=CENTER))
             else:
                 line.append(icon("chat"))
             line.append(truncated(item["title"]))
@@ -477,30 +479,42 @@ class Window(Adw.ApplicationWindow):
         self.banner.set_revealed(not valid and not self.loading and bool(self.chat["messages"]))
 
     def check_capabilities(self, info):
-        if isinstance(info.get("capabilities"), list) or info.get("_checking"):
+        if info.get("_checked") or info.get("_checking"):
+            return
+        if isinstance(info.get("capabilities"), list) and isinstance(info.get("thinking"), dict):
             return
         server, model = self.server, self.model
         info["_checking"] = True
 
-        def ready(values):
-            info["capabilities"] = values
+        def ready(features):
+            info.update(features)
+            info["_checked"] = True
             info.pop("_checking", None)
             if not self.closing and self.models.get(self.model) is info:
                 self.composer.update()
+                self.composer.agent_menu.refresh()
                 self.fill_picker()
 
         def worker():
             try:
-                values = ollama.capabilities(server, model)
+                features = ollama.model_features(server, model)
             except Exception:
-                values = []
-            GLib.idle_add(ready, values)
+                features = {}
+            GLib.idle_add(ready, features)
 
         threading.Thread(target=worker, daemon=True).start()
 
     @property
     def agent_settings(self):
         return self.pending_workspace or self.workspace
+
+    @property
+    def thinking_mode(self):
+        default = ollama.thinking_default(self.models.get(self.model, {}))
+        if default is None:
+            return None
+        mode = self.store.thinking_mode(self.server, self.model)
+        return default if mode is None else mode
 
     def set_workspace(self, path, *, enabled=agent.DEFAULT_TOOLS, full_access=False):
         if self.busy:
@@ -563,6 +577,7 @@ class Window(Adw.ApplicationWindow):
 
     def show_chat(self, chat):
         self.chat = chat
+        self.reasoning_states = {}
         self.model = chat["model"]
         self.pending_workspace = None
         self.workspace = self.jobs[chat["id"]].workspace if self.busy else None
@@ -589,7 +604,10 @@ class Window(Adw.ApplicationWindow):
                     can_edit = not self.busy and i >= len(messages) - 2
                     self.messages.append(question(msg, self.edit if can_edit else None))
                 else:
-                    self.answer = Answer(msg, self.busy and last, self.retry if last else None)
+                    self.answer = Answer(msg, self.busy and last, self.retry if last else None,
+                                         show_thinking=self.store.settings["show_thinking"],
+                                         expand_thinking=self.store.settings["expand_thinking"],
+                                         states=self.reasoning_states.setdefault(i, {}))
                     self.messages.append(self.answer)
             if self.busy:
                 self.show_job(self.jobs[self.chat["id"]])
@@ -657,6 +675,8 @@ class Window(Adw.ApplicationWindow):
         else:
             question.pop("workspace_key", None)
             question.pop("workspace_name", None)
+        # A retry or edit replaces the old reply at the same position.
+        self.reasoning_states.pop(len(self.chat["messages"]), None)
         self.chat["messages"].append({"role": "assistant", "model": self.model,
                                       "content": "", "thinking": "", "stopped": True})
         if workspace:
@@ -669,7 +689,10 @@ class Window(Adw.ApplicationWindow):
             if key not in self.sessions:
                 self.sessions[key] = agent.Session(workspace, lambda e: GLib.idle_add(self.agent_command, e))
             session = self.sessions[key]
-        job = Job(self.chat, self.store.settings, workspace, ollama.is_cloud(info), session)
+        think = None
+        if ollama.thinking_default(info) is not None or info.get("_checking"):
+            think = self.store.thinking_mode(self.server, self.model)
+        job = Job(self.chat, self.store.settings, workspace, ollama.is_cloud(info), session, think=think)
         self.jobs[self.chat["id"]] = job
         self.follow = True
         self.render()
@@ -683,7 +706,8 @@ class Window(Adw.ApplicationWindow):
             return False
         if job.events.empty():
             return True
-        if job.collect():
+        # Yield to the frame clock between batches, even when the stream stays busy.
+        if job.collect(limit=512):
             self.finish(job)
             return False
         if job.chat is self.chat:

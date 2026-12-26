@@ -150,7 +150,6 @@ class Window(Adw.ApplicationWindow):
         self.search.set_visible(visible)
         self.search.set_text(search)
         self.setup_content()
-        self.composer.hint.set_visible(not self.split.get_collapsed())
         self.composer.set_draft(draft, files)
         self.edit_bar.set_revealed(self.editing)
         if self.terminals:
@@ -302,7 +301,6 @@ class Window(Adw.ApplicationWindow):
     def collapsed(self, *_):
         small = self.split.get_collapsed()
         self.split.set_show_sidebar(not small)
-        self.composer.hint.set_visible(not small)
 
     def toggle_sidebar(self):
         self.split.set_show_sidebar(not self.split.get_show_sidebar())
@@ -492,7 +490,6 @@ class Window(Adw.ApplicationWindow):
             info.pop("_checking", None)
             if not self.closing and self.models.get(self.model) is info:
                 self.composer.update()
-                self.composer.agent_menu.refresh()
                 self.fill_picker()
 
         def worker():

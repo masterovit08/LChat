@@ -80,9 +80,12 @@ button.swatch:checked { box-shadow: inset 0 0 0 2px rgba(0,0,0,.2); }
 }
 .composer:focus-within { border-color: color-mix(in srgb, var(--accent-bg-color) 60%, transparent); }
 .composer scrollbar.vertical slider { min-height: 20px; }
-.agent-chip > button { padding: 5px 10px; border-radius: 20px; }
-.agent-chip.enabled > button, .terminal-toggle.active { background: var(--bubble); color: var(--accent-color); }
-.agent-chip.enabled:disabled { opacity: .8; }
+.agent-chip > button, .thinking-chip { padding: 5px 10px; border-radius: 20px; }
+.agent-chip.enabled > button, .thinking-chip:checked, .terminal-toggle.active {
+  background: var(--bubble);
+  color: var(--accent-color);
+}
+.agent-chip.enabled:disabled, .thinking-chip:checked:disabled { opacity: .8; }
 .tool-folder, .tool-choice { padding: 7px 10px; border-radius: 9px; }
 .tool-choice:hover { background: var(--bubble); }
 .tool-card {

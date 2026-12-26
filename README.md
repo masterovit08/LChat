@@ -58,7 +58,7 @@ LChat supports HTTP, HTTPS and reverse proxy paths. It does not support password
 
 ### Thinking and reasoning
 
-Open the [tools menu](docs/tools.png) beside the paperclip and toggle **Thinking** to ask the model to enable or disable reasoning. No workspace is required. For reasoning models without tools, the button itself reads **Thinking**. LChat uses Ollama's default until you change the switch, then remembers your choice for each model on each server. Some models can only reduce reasoning to their lowest level.
+Click **Thinking** beside **Agent** in the message composer to enable or disable reasoning in ordinary chats and agent sessions. In narrow windows, look for the light bulb. No workspace or tool access is required. LChat uses Ollama's default until you change the switch, then remembers your choice for each model on each server. Some models can only reduce reasoning to their lowest level.
 
 Under [Settings → Reasoning](docs/palette.png), choose whether to show reasoning in chats and whether blocks start **Expanded** (the default) or **Collapsed**. Hiding reasoning leaves generation unchanged. The text stays in local history, so you can show it again later.
 
@@ -128,7 +128,7 @@ LChat resolves a folder selected through the document portal to its original hos
 
 ### Manual tabs
 
-Click the terminal icon beside **Agent** or press `` Ctrl+` `` to open the [terminal panel](docs/terminal.png). It appears on the right, or over the chat in narrow windows. Click **+** for another tab in the current folder. Click the folder name to choose a different directory. Each tab keeps its own output, draft and command history.
+Click the terminal icon beside **Thinking** or press `` Ctrl+` `` to open the [terminal panel](docs/terminal.png). It appears on the right, or over the chat in narrow windows. Click **+** for another tab in the current folder. Click the folder name to choose a different directory. Each tab keeps its own output, draft and command history.
 
 The `$` prompt appears when the tab is ready for a command. It disappears while a command runs and returns when the process exits or stops. You can use another idle tab in the meantime.
 

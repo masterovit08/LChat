@@ -87,15 +87,31 @@ class Composer(Gtk.Box):
                                           always_show_arrow=True, direction=Gtk.ArrowType.UP,
                                           css_classes=["flat", "agent-chip"])
         tools.append(self.agent_button)
+        thinking = row(6, halign=CENTER)
+        thinking.append(icon("bulb"))
+        thinking_label = label("Thinking", "heading")
+        thinking.append(thinking_label)
+        self.thinking_button = Gtk.ToggleButton(child=thinking, valign=CENTER,
+                                                css_classes=["flat", "thinking-chip"])
+        self.thinking_button.connect("toggled", self.toggle_thinking)
+        tools.append(self.thinking_button)
         self.terminal_button = button("terminal", tr("Открыть терминал (Ctrl+`)"), window.toggle_terminal,
                                       "flat", "circular", "terminal-toggle")
         tools.append(self.terminal_button)
         tools.append(Gtk.Box(hexpand=True))
-        self.hint = label(tr("Shift + Enter  ·  новая строка"), "caption", "dim-label", margin_end=6)
-        tools.append(self.hint)
+        hint = label(tr("Shift + Enter  ·  новая строка"), "caption", "dim-label", margin_end=6)
+        tools.append(hint)
         self.submit = button("go-up", tr("Отправить (Enter)"), self.send, "suggested-action", "circular", "send")
         tools.append(self.submit)
-        self.append(tools)
+        toolbar = Adw.BreakpointBin(child=tools, width_request=250, height_request=38)
+        compact = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 590sp"))
+        compact.add_setter(hint, "visible", False)
+        toolbar.add_breakpoint(compact)
+        narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 370sp"))
+        narrow.add_setter(hint, "visible", False)
+        narrow.add_setter(thinking_label, "visible", False)
+        toolbar.add_breakpoint(narrow)
+        self.append(toolbar)
         self.buffer.connect("changed", self.update)
         keys = Gtk.EventControllerKey()
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -109,6 +125,11 @@ class Composer(Gtk.Box):
             return True
         return False
 
+    def toggle_thinking(self, button):
+        mode = self.window.thinking_mode
+        if not self.window.busy and mode is not None and mode != button.get_active():
+            self.window.store.set_thinking_mode(self.window.server, self.window.model, button.get_active())
+
     def update(self, *_):
         busy = self.window.busy
         self.placeholder.set_visible(self.buffer.get_char_count() == 0)
@@ -120,7 +141,11 @@ class Composer(Gtk.Box):
         info = self.window.models.get(self.window.model, {})
         supported = ollama.supports_tools(info)
         thinking = self.window.thinking_mode
-        self.agent_button.set_sensitive((supported or thinking is not None) and not busy)
+        self.thinking_button.set_active(bool(thinking))
+        self.thinking_button.set_sensitive(thinking is not None and not busy)
+        self.thinking_button.set_tooltip_text(tr("Включать рассуждения модели для следующих запросов.")
+                                              if thinking is not None else tr("Модель не поддерживает Thinking."))
+        self.agent_button.set_sensitive(supported and not busy)
         workspace = self.window.agent_settings
         if self.window.pending_workspace:
             self.agent_button.remove_css_class("enabled")
@@ -132,13 +157,6 @@ class Composer(Gtk.Box):
             tip = tr("Рабочая папка: {}\n").format("/" if workspace.full_access else workspace.name)
             tip += tr("Подтверждения: {}\n").format(tr(agent.CONFIRMATIONS[workspace.confirmation]))
             tip += tr("Нажмите, чтобы изменить настройки или отключить агента.")
-        elif not supported and thinking is not None:
-            self.agent_label.set_text("Thinking")
-            if thinking:
-                self.agent_button.add_css_class("enabled")
-            else:
-                self.agent_button.remove_css_class("enabled")
-            tip = tr("Включать рассуждения модели для следующих запросов.")
         else:
             self.agent_button.remove_css_class("enabled")
             self.agent_label.set_text(tr("Агент"))

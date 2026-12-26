@@ -195,13 +195,45 @@ def block(token):
     return rich(inline([token]), "paragraph")
 
 
+class StreamingParagraph(Gtk.Box):
+    """Keep GTK from rewrapping thousands of lines of plain text on every token."""
+
+    def __init__(self):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.offset = 0
+        self.add_label()
+
+    def add_label(self):
+        self.tail = rich("", "paragraph")
+        self.append(self.tail)
+
+    def update(self, text):
+        while len(text) - self.offset > 2048:
+            start, end = self.offset + 1024, self.offset + 2048
+            cut = text.rfind(" ", start, end)
+            if cut < 0:
+                cut = end
+            self.tail.set_text(text[self.offset:cut])
+            self.offset = cut + int(text[cut].isspace())
+            self.add_label()
+        self.tail.set_text(text[self.offset:])
+
+
+def plain_paragraph(token):
+    children = token.get("children", [])
+    if token["type"] == "paragraph" and len(children) == 1 and children[0]["type"] == "text":
+        return children[0]["raw"]
+    return ""
+
+
 class Markdown(Gtk.Box):
     """Keep unchanged blocks mounted while Ollama is streaming."""
 
-    def __init__(self):
+    def __init__(self, *, streaming=False):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12,
                          hexpand=True, css_classes=["markdown"])
         self.rendered = []
+        self.streaming = streaming
 
     def update(self, source):
         source = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "�", source)
@@ -217,9 +249,25 @@ class Markdown(Gtk.Box):
             if new != old:
                 break
             common += 1
+        # Split only plain text *after* Markdown parsing. Delimiters, links and
+        # fenced code can span any number of incoming chunks.
+        tail = self.get_last_child()
+        if (isinstance(tail, StreamingParagraph) and common == len(self.rendered) - 1
+                and common < len(tokens)):
+            text = plain_paragraph(tokens[common])
+            if text.startswith(plain_paragraph(self.rendered[common])):
+                tail.update(text)
+                self.rendered[common] = tokens[common]
+                common += 1
         while len(self.rendered) > common:
             self.remove(self.get_last_child())
             self.rendered.pop()
         for token in tokens[common:]:
-            self.append(block(token))
+            text = plain_paragraph(token) if self.streaming else ""
+            if len(text) > 2048:
+                paragraph = StreamingParagraph()
+                paragraph.update(text)
+                self.append(paragraph)
+            else:
+                self.append(block(token))
             self.rendered.append(token)

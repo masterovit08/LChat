@@ -81,6 +81,25 @@ def models(server):
         conn.close()
 
 
+def running_context(server, model):
+    """Return the loaded window size, not the model's training limit."""
+    conn, path = _connect(server, 4)
+    try:
+        conn.request("GET", path + "ps")
+        with _response(conn) as response:
+            rows = _decode(response.read(8 * 1024 * 1024)).get("models")
+        if isinstance(rows, list):
+            for row in rows:
+                if isinstance(row, dict) and model in (row.get("name"), row.get("model")):
+                    size = row.get("context_length")
+                    if type(size) is int and 0 < size < 2**63:
+                        return size
+    except (OSError, http.client.HTTPException, OllamaError):
+        return None
+    finally:
+        conn.close()
+
+
 def model_features(server, model):
     """Keep only the capabilities and thinking controls from /api/show."""
     conn, path = _connect(server, 8)

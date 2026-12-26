@@ -26,6 +26,8 @@ class Job:
         self.cloud = cloud
         self.pending = None
         self.running_tool = None
+        self.checked_context = False
+        self.saved_at = None
         if workspace:
             chat["messages"][-1]["steps"] = []
 
@@ -75,6 +77,12 @@ class Job:
                 else:
                     message[kind] += chunk.get(kind, "")
             count, ns = event.get("eval_count"), event.get("eval_duration")
+            prompt = event.get("prompt_eval_count")
+            if all(type(n) is int and 0 <= n < 2**63 for n in (prompt, count)):
+                # Each agent round contains its own complete prompt, including prior rounds.
+                message["context_usage"] = {"prompt": prompt, "reply": count}
+                if "num_ctx" in self.body["options"]:
+                    message.setdefault("context_limit", self.body["options"]["num_ctx"])
             if isinstance(count, int) and isinstance(ns, int) and ns > 0:
                 message["stats"] = f"{count} ток.  ·  {count * 1e9 / ns:.1f} ток./с"
         return False
@@ -704,11 +712,20 @@ class Window(Adw.ApplicationWindow):
         if job.events.empty():
             return True
         # Yield to the frame clock between batches, even when the stream stays busy.
-        if job.collect(limit=512):
+        message = job.chat["messages"][-1]
+        previous = message.get("context_usage")
+        complete = job.collect(limit=512)
+        if "context_usage" in message and not job.checked_context:
+            job.checked_context = True
+            if not job.cloud:
+                self.lookup_context(job, message)
+        if complete:
             self.finish(job)
             return False
         if job.chat is self.chat:
-            self.answer.update(job.chat["messages"][-1])
+            self.answer.update(message)
+            if message.get("context_usage") is not previous:
+                self.composer.update_context()
             self.show_job(job)
         if job.pending:
             self.history()
@@ -718,6 +735,29 @@ class Window(Adw.ApplicationWindow):
                 prefix = "Агент ждёт ответа: " if job.pending.name == "ask_user" else "Требуется подтверждение: "
                 self.toast(tr(prefix) + job.chat["title"])
         return True
+
+    def lookup_context(self, job, message):
+        # Model loading can change /api/ps. Query after the first measured turn
+        # without holding up generation or completion on the network.
+        server, model = job.chat["server"], message["model"]
+
+        def ready(limit):
+            if self.closing or message.get("context_limit") == limit:
+                return
+            ident = job.chat["id"]
+            if job.saved_at is not None and not self.store.save_context_limit(ident, job.saved_at, limit):
+                return
+            message["context_limit"] = limit
+            if self.chat.get("id") == ident:
+                self.chat["messages"][-1]["context_limit"] = limit
+                self.composer.update_context()
+
+        def worker():
+            limit = ollama.running_context(server, model)
+            if limit:
+                GLib.idle_add(ready, limit)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def show_job(self, job):
         if job.pending:
@@ -742,7 +782,7 @@ class Window(Adw.ApplicationWindow):
 
     def finish(self, job):
         self.jobs.pop(job.chat["id"])
-        self.store.save(job.chat)
+        job.saved_at = self.store.save(job.chat)
         if job.chat is self.chat:
             self.render()
         else:

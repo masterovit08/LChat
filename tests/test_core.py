@@ -18,6 +18,10 @@ class Handler(BaseHTTPRequestHandler):
         self.server.request_path = self.path
         self.send_response(200)
         self.end_headers()
+        if self.path.endswith("/api/ps"):
+            self.wfile.write(b'{"models":[{"name":"other","context_length":2048},'
+                             b'{"name":"a:1","context_length":8192}]}')
+            return
         self.wfile.write(b'{"models":[{"name":"a:1"},{"name":"b:2","size":1000}]}')
 
     def do_POST(self):
@@ -61,6 +65,11 @@ class TestTransport(unittest.TestCase):
         data = ollama.models(self.server)
         self.assertEqual(list(data), ["a:1", "b:2"])
         self.assertEqual(self.httpd.request_path, "/ollama/api/tags")
+
+    def test_running_context(self):
+        self.assertEqual(ollama.running_context(self.server, "a:1"), 8192)
+        self.assertEqual(self.httpd.request_path, "/ollama/api/ps")
+        self.assertIsNone(ollama.running_context(self.server, "b:2"))
 
     def test_tools_capability_and_unrequested_call(self):
         features = ollama.model_features(self.server, "b:2")
@@ -204,7 +213,7 @@ class TestTransport(unittest.TestCase):
         self.assertTrue(window.busy)
         self.assertTrue(window.answer.wait.get_mapped())
         self.assertTrue(window.answer.disclosure.get_expanded())
-        self.assertLessEqual(len(window.answer.thinking.tail.get_text()), 2048)
+        self.assertLessEqual(len(window.answer.thinking.get_last_child().get_last_child().get_text()), 2048)
         window.answer.disclosure.set_expanded(False)
         wait_until(lambda: not window.busy)
         self.assertIs(self.httpd.body["think"], True)
@@ -277,6 +286,45 @@ class TestTransport(unittest.TestCase):
         self.assertIs(answer.wait.get_first_child(), spinner)
 
     @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    def test_context_usage(self):
+        window, _, wait_until = self.open_window()
+        composer = window.composer
+        composer.insert("test" * 100)
+        self.assertFalse(composer.context_row.get_visible())
+        self.httpd.reply = (b'{"message":{"content":"OK"},"done":true,'
+                            b'"prompt_eval_count":2000,"eval_count":48}\n')
+        window.send()
+        wait_until(lambda: not window.busy and composer.context_bar.get_fraction() == .25)
+        self.assertTrue(composer.context_row.get_visible())
+        self.assertEqual(composer.context_label.get_text(), "Контекст: 2048 / 8192 · 25.0%")
+        ident = window.chat["id"]
+        window.new_chat()
+        self.assertFalse(composer.context_row.get_visible())
+        window.open_chat(ident)
+        self.assertTrue(composer.context_row.get_visible())
+        self.assertEqual(composer.context_bar.get_fraction(), .25)
+        composer.insert("draft" * 100)
+        self.assertEqual(composer.context_label.get_text(), "Контекст: 2048 / 8192 · 25.0%")
+        window.select_model("b:2")
+        self.assertFalse(composer.context_row.get_visible())
+        self.httpd.reply = b'{"message":{"content":"OK"},"done":true,"eval_count":15}\n'
+        window.send()
+        wait_until(lambda: not window.busy)
+        self.assertFalse(composer.context_row.get_visible())
+        self.httpd.reply = b'{"message":{"content":"OK"},"done":true,"prompt_eval_count":50,"eval_count":15}\n'
+        window.retry()
+        wait_until(lambda: not window.busy)
+        self.assertEqual(composer.context_label.get_text(), "Контекст: 65 ток.")
+        self.assertFalse(composer.context_bar.get_visible())
+        window.store.preferences(context=4096)
+        composer.insert("Next")
+        window.send()
+        self.assertEqual(composer.context_label.get_text(), "Контекст: 65 ток.")
+        wait_until(lambda: not window.busy)
+        self.assertEqual(composer.context_bar.get_fraction(), 65 / 4096)
+        self.assertTrue(composer.context_bar.get_visible())
+
+    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
     def test_agent_timeline(self):
         from lchat.conversation import Answer
         from lchat.ui import Gtk
@@ -291,8 +339,10 @@ class TestTransport(unittest.TestCase):
         def labels(parent):
             return [w.get_text() for w in widgets(parent) if isinstance(w, Gtk.Label)]
 
-        def response(*messages):
-            return b"".join(json.dumps({"message": m}).encode() + b"\n" for m in messages) + b'{"done":true}\n'
+        def response(*messages, prompt=100):
+            final = {"done": True, "prompt_eval_count": prompt, "eval_count": 10}
+            events = [{"message": m} for m in messages] + [final]
+            return b"".join(json.dumps(event).encode() + b"\n" for event in events)
 
         def tool(name, **args):
             return {"tool_calls": [{"function": {"name": name, "arguments": args}}]}
@@ -307,13 +357,13 @@ class TestTransport(unittest.TestCase):
         self.assertTrue(window.composer.thinking_button.get_active())
         (Path(directory.name) / "notes").write_text("private file contents")
         rounds = iter([
-            response({"thinking": "first thought"}, {"content": "I will "}, {"content": "check."},
+            response({"thinking": "**first thought**"}, {"content": "I will "}, {"content": "check."},
                      tool("list_directory", path=".")),
             response({"content": "Found **notes**."}, tool("ask_user", question="Which format?", options=["A", "B"])),
             response({"thinking": "second thought"}, tool("read_file", path="notes"),
                      tool("report_progress", message="Checking the format.")),
             response(tool("ask_user", question="Which language?", options=["English", "Russian"])),
-            response({"content": "## Finished"}),
+            response({"content": "## Finished"}, prompt=300),
         ])
         self.httpd.reply = lambda _: next(rounds)
         window.composer.insert("Review notes")
@@ -322,6 +372,8 @@ class TestTransport(unittest.TestCase):
         job = window.jobs[ident]
         wait_until(lambda: job.pending)
         self.assertEqual(job.pending.args["question"], "Which format?")
+        self.assertEqual(window.composer.context_label.get_text(), "Контекст: 110 ток.")
+        self.assertIn("first thought", labels(window.answer.flow))
         self.assertIs(self.httpd.body["think"], True)
         self.assertIn("I will check.", labels(window.answer.flow))
         self.assertIn("Found notes.", labels(window.answer.flow))
@@ -346,6 +398,7 @@ class TestTransport(unittest.TestCase):
         option = next(w for w in widgets(card) if isinstance(w, Gtk.Button) and "English" in labels(w))
         option.emit("clicked")
         wait_until(lambda: not window.busy)
+        self.assertEqual(window.composer.context_label.get_text(), "Контекст: 310 ток.")
         self.assertEqual(json.loads(self.httpd.body["messages"][-1]["content"]), {"answer": "English"})
         self.assertIs(self.httpd.body["think"], True)
         self.assertEqual([w.get_expanded() for w in widgets(window.answer.flow) if isinstance(w, Gtk.Expander)],
@@ -364,6 +417,7 @@ class TestTransport(unittest.TestCase):
                    "Checking the format.", "Which language?", "English", "Finished"]
         self.assertEqual([s for s in text if s in ordered], ordered)
         expanders = [w for w in widgets(flow) if isinstance(w, Gtk.Expander)]
+        self.assertIn("first thought", text)
         self.assertEqual(len(expanders), 2)
         self.assertTrue(all(w.get_expanded() and w.get_child().has_css_class("thinking-text") for w in expanders))
         tool_labels = [w for w in widgets(flow) if w.has_css_class("tool-text")]
@@ -764,6 +818,20 @@ class TestTransport(unittest.TestCase):
 
 
 class TestStore(unittest.TestCase):
+    def test_late_context_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(directory)
+            chat = dict(server="http://a", title="Test", model="one",
+                        messages=[{"role": "assistant", "content": "Answer"}])
+            saved = store.save(chat)
+            self.assertTrue(store.save_context_limit(chat["id"], saved, 4096))
+            self.assertEqual(store.load(chat["id"])["messages"][-1]["context_limit"], 4096)
+            chat["messages"][-1] = {"role": "assistant", "content": "Retry"}
+            store.save(chat)
+            self.assertFalse(store.save_context_limit(chat["id"], saved, 8192))
+            self.assertNotIn("context_limit", store.load(chat["id"])["messages"][-1])
+            store.db.close()
+
     def test_language_and_export(self):
         from lchat.i18n import DEFAULT_LANGUAGE, set_language, tr
         self.addCleanup(set_language, DEFAULT_LANGUAGE)

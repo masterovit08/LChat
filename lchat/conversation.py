@@ -112,6 +112,12 @@ class Composer(Gtk.Box):
         narrow.add_setter(thinking_label, "visible", False)
         toolbar.add_breakpoint(narrow)
         self.append(toolbar)
+        self.context_row = row(10, visible=False, margin_start=6, margin_end=6, margin_bottom=2)
+        self.context_label = label("", "caption", "context-label", ellipsize=Pango.EllipsizeMode.END)
+        self.context_bar = Gtk.ProgressBar(hexpand=True, valign=CENTER, css_classes=["context-meter"])
+        self.context_row.append(self.context_label)
+        self.context_row.append(self.context_bar)
+        self.append(self.context_row)
         self.buffer.connect("changed", self.update)
         keys = Gtk.EventControllerKey()
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -130,7 +136,7 @@ class Composer(Gtk.Box):
         if not self.window.busy and mode is not None and mode != button.get_active():
             self.window.store.set_thinking_mode(self.window.server, self.window.model, button.get_active())
 
-    def update(self, *_):
+    def update(self, buffer=None):
         busy = self.window.busy
         self.placeholder.set_visible(self.buffer.get_char_count() == 0)
         self.submit.set_sensitive(busy or (not self.window.pending_workspace and self.window.model in self.window.models
@@ -167,6 +173,31 @@ class Composer(Gtk.Box):
             else:
                 tip = tr("Для агентского режима нужна модель с поддержкой инструментов (tools).")
         self.agent_button.set_tooltip_text(tip)
+        if buffer is None:
+            self.update_context()
+
+    def update_context(self):
+        workspace = self.window.workspace
+        key = workspace.key if workspace and workspace.enabled else None
+        messages = self.window.chat["messages"]
+        last = next((msg for msg in reversed(messages) if msg.get("context_usage")
+                     and msg.get("model") == self.window.model and msg.get("workspace_key") == key), None)
+        self.context_row.set_visible(last is not None)
+        if not last:
+            return
+        usage = last["context_usage"]
+        used = usage["prompt"] + usage["reply"]
+        limit = last.get("context_limit")
+        self.context_bar.set_visible(bool(limit))
+        if limit:
+            fraction = used / limit
+            self.context_bar.set_fraction(min(1, fraction))
+            text = tr("Контекст: {} / {} · {}").format(used, limit, f"{fraction:.1%}")
+        else:
+            text = tr("Контекст: {} ток.").format(used)
+        self.context_label.set_text(text)
+        tip = tr("Последний запрос по данным Ollama\nВход: {} ток. · Ответ: {} ток.")
+        self.context_row.set_tooltip_text(tip.format(usage["prompt"], usage["reply"]))
 
     def send(self):
         if self.window.busy:
@@ -435,38 +466,17 @@ def tool_row(entry):
     return line
 
 
-class ThinkingText(Gtk.Box):
-    """Keep the cost of wrapping each new reasoning chunk bounded while streaming."""
-
+class ThinkingText(Markdown):
     def __init__(self, active):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, margin_top=8,
-                         css_classes=["thinking-text", "dim-label"])
-        self.active = active
-        self.length = self.offset = 0
-        self.add_label()
-
-    def add_label(self):
-        self.tail = label("", wrap=True, selectable=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
-        self.append(self.tail)
+        super().__init__(streaming=active)
+        self.add_css_class("thinking-text")
+        self.length = 0
 
     def update(self, text):
         if len(text) == self.length:
             return
         self.length = len(text)
-        text = text.strip()
-        # A single growing label forces GTK to lay out the entire reply on every
-        # frame. Freeze completed sections; finished replies use one selectable label.
-        while self.active and len(text) - self.offset > 2048:
-            start, end = self.offset + 1024, self.offset + 2048
-            cut = text.rfind("\n", start, end)
-            if cut < 0:
-                cut = text.rfind(" ", start, end)
-            if cut < 0:
-                cut = end
-            self.tail.set_text(text[self.offset:cut])
-            self.offset = cut + int(text[cut].isspace())
-            self.add_label()
-        self.tail.set_text(text[self.offset:])
+        super().update(text.strip("\r\n"))
 
 
 class Answer(Gtk.Box):

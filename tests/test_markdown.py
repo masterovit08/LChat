@@ -35,6 +35,38 @@ print("тест")
         self.assertEqual([t["type"] for t in rendered.rendered],
                          ["heading", "block_code", "table", "list", "block_quote"])
 
+    def test_reasoning_markdown(self):
+        from lchat.conversation import Answer
+
+        message = {"model": "Test", "content": "", "thinking": "## Plan\n\nCheck **this"}
+        answer = Answer(message, True, None)
+        thinking = answer.thinking
+        heading = thinking.get_first_child()
+        self.assertEqual(heading.get_text(), "Plan")
+        answer.disclosure.set_expanded(False)
+        message["thinking"] += "** and `that`.\n\n- A\n- B\n\n```python\nprint(42)\n```"
+        answer.update(message)
+        self.assertIs(thinking.get_first_child(), heading)
+        self.assertFalse(answer.disclosure.get_expanded())
+        self.assertEqual(heading.get_next_sibling().get_text(), "Check this and that.")
+        self.assertEqual([t["type"] for t in thinking.rendered], ["heading", "paragraph", "list", "block_code"])
+        self.assertTrue(thinking.get_last_child().has_css_class("code-frame"))
+        message["content"] = "Done"
+        saved = Answer(message, False, None)
+        self.assertEqual(saved.thinking.rendered, thinking.rendered)
+        self.assertEqual(saved.body.get_first_child().get_text(), "Done")
+
+    def test_streaming_paragraph_can_become_markdown(self):
+        rendered = self.md.Markdown(streaming=True)
+        text = "plain " * 500
+        rendered.update(text)
+        first = rendered.get_first_child()
+        rendered.update(text + "more")
+        self.assertIs(rendered.get_first_child(), first)
+        self.assertTrue(first.get_last_child().get_text().endswith("more"))
+        rendered.update(text + "more **bold**")
+        self.assertEqual(rendered.get_first_child().get_text(), text + "more bold")
+
     def test_code_blocks_have_colors_regardless_of_line_count(self):
         self.assertIn("foreground", self.md.highlight("print(42)", "python"))
         self.assertIn("foreground", self.md.highlight("if x < 42:\n    print(x)", "python"))

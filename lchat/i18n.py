@@ -82,6 +82,10 @@ EN = {
     "Развёрнуты": "Expanded",
     "Свёрнуты": "Collapsed",
     "Контекст, токенов": "Context size (tokens)",
+    "Контекст: {} / {} · {}": "Context: {} / {} · {}",
+    "Контекст: {} ток.": "Context: {} tokens",
+    "Последний запрос по данным Ollama\nВход: {} ток. · Ответ: {} ток.":
+        "Last request reported by Ollama\nInput: {} tokens · Output: {} tokens",
     "Как в Ollama": "Ollama default",
     "Системная инструкция": "System prompt",
 

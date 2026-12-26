@@ -60,7 +60,13 @@ LChat supports HTTP, HTTPS and reverse proxy paths. It does not support password
 
 Click **Thinking** beside **Agent** in the message composer to enable or disable reasoning in ordinary chats and agent sessions. In narrow windows, look for the light bulb. No workspace or tool access is required. LChat uses Ollama's default until you change the switch, then remembers your choice for each model on each server. Some models can only reduce reasoning to their lowest level.
 
-Under [Settings → Reasoning](docs/palette.png), choose whether to show reasoning in chats and whether blocks start **Expanded** (the default) or **Collapsed**. Hiding reasoning leaves generation unchanged. The text stays in local history, so you can show it again later.
+Under [Settings → Reasoning](docs/palette.png), choose whether to show reasoning in chats and whether blocks start **Expanded** (the default) or **Collapsed**. Reasoning supports the same Markdown and highlighted code blocks as replies. Hiding reasoning leaves generation unchanged. The text stays in local history, so you can show it again later.
+
+### Context usage
+
+The [context meter](docs/context.png) below the composer controls shows the latest token counts reported by Ollama for the current chat, model and workspace. Hover over it to see the input and output separately. Each agent round replaces the previous reading. Typing a draft leaves the reading unchanged.
+
+LChat adds `prompt_eval_count` and `eval_count` from the same request. The bar uses the loaded model's `context_length` from `/api/ps` or the explicit context size sent with the request. If the limit is unknown, only the token count appears. The meter stays hidden until Ollama reports both counts.
 
 ## Agent mode
 

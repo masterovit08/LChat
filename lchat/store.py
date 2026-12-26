@@ -59,7 +59,8 @@ class Store:
 
     def save(self, chat):
         with self.db:
-            values = (chat["server"], chat["title"], chat["model"], time.time(),
+            updated = time.time()
+            values = (chat["server"], chat["title"], chat["model"], updated,
                       json.dumps(chat["messages"], ensure_ascii=False))
             if chat.get("id") is None:
                 chat["id"] = self.db.execute(
@@ -70,6 +71,15 @@ class Store:
                     "UPDATE chats SET server=?,title=?,model=?,updated=?,messages=? WHERE id=?",
                     (*values, chat["id"]),
                 )
+        return updated
+
+    def save_context_limit(self, chat_id, updated, limit):
+        """A late /api/ps reply must not replace a retry or reorder chat history."""
+        with self.db:
+            return self.db.execute(
+                "UPDATE chats SET messages=json_set(messages, '$[#-1].context_limit', ?) WHERE id=? AND updated=?",
+                (limit, chat_id, updated),
+            ).rowcount
 
     def delete(self, chat_id):
         with self.db:

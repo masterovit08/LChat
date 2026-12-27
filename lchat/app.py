@@ -116,10 +116,11 @@ class Window(Adw.ApplicationWindow):
         self.update_theme()
         self.toasts = Adw.ToastOverlay()
         self.set_content(self.toasts)
-        self.split = Adw.OverlaySplitView(min_sidebar_width=245, max_sidebar_width=290,
+        self.docked_sidebar_visible = True
+        self.sidebar_overlay = False
+        self.split = Adw.OverlaySplitView(pin_sidebar=True, min_sidebar_width=245, max_sidebar_width=290,
                                           sidebar_width_fraction=0.25)
-        main = Adw.BreakpointBin(child=self.split, width_request=360, height_request=450)
-        self.pane = Adw.OverlaySplitView(content=main, sidebar_position=Gtk.PackType.END,
+        self.pane = Adw.OverlaySplitView(content=self.split, sidebar_position=Gtk.PackType.END,
                                          show_sidebar=False, pin_sidebar=True, enable_show_gesture=False,
                                          min_sidebar_width=320, max_sidebar_width=640,
                                          sidebar_width_fraction=.4)
@@ -127,14 +128,7 @@ class Window(Adw.ApplicationWindow):
         self.setup_sidebar()
         self.setup_content()
         self.setup_actions(app)
-        bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 760sp"))
-        bp.add_setter(self.split, "collapsed", True)
-        main.add_breakpoint(bp)
-        compact = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 760sp"))
-        compact.add_setter(self.pane, "collapsed", True)
-        self.add_breakpoint(compact)
-        self.split.connect("notify::collapsed", self.collapsed)
-        self.pane.connect("notify::show-sidebar", self.terminal_visibility)
+        self.setup_breakpoints()
         self.connect("close-request", self.close_window)
         self.new_chat()
         self.refresh()
@@ -234,6 +228,7 @@ class Window(Adw.ApplicationWindow):
         footer.append(button("preferences-system", tr("Настройки (Ctrl+,)"), lambda: dialogs.preferences(self)))
         box.append(footer)
         view.set_content(box)
+        view.connect("unmap", self.sidebar_hidden)
         self.split.set_sidebar(view)
 
     def setup_content(self):
@@ -281,20 +276,24 @@ class Window(Adw.ApplicationWindow):
         view.set_content(box)
         self.split.set_content(view)
 
+    def chat_actions(self, item):
+        return [("document-edit", tr("Переименовать"), lambda: self.rename(item)),
+                ("document-save-as", tr("Экспорт в Markdown"), lambda: self.export(item["id"])),
+                ("edit-delete", tr("Удалить чат"), lambda: self.delete(item))]
+
     def menu_items(self):
-        box = column(2, width_request=210)
-        items = []
-        if self.chat.get("id"):
-            items.extend([("document-edit", tr("Переименовать"), self.rename),
-                          ("document-save-as", tr("Экспорт в Markdown"), self.export),
-                          ("edit-delete", tr("Удалить чат"), self.delete)])
+        items = self.chat_actions(self.chat) if self.chat.get("id") else []
         items.extend([("terminal", tr("Терминал"), self.toggle_terminal),
                       ("computer", tr("Серверы Ollama"), self.show_servers),
                       ("preferences-system", tr("Настройки"), lambda: dialogs.preferences(self)),
                       ("help-about", tr("О приложении"), self.about)])
+        self.fill_menu(self.menu, items)
 
-        def run(_, action):
-            self.menu.popdown()
+    def fill_menu(self, menu, items):
+        box = column(2, width_request=210)
+
+        def run(button, action):
+            button.get_ancestor(Gtk.Popover).popdown()
             action()
 
         for name, title, action in items:
@@ -304,14 +303,58 @@ class Window(Adw.ApplicationWindow):
             b = Gtk.Button(child=line, css_classes=["flat"])
             b.connect("clicked", run, action)
             box.append(b)
-        self.menu.set_child(box)
+        menu.set_child(box)
 
-    def collapsed(self, *_):
-        small = self.split.get_collapsed()
-        self.split.set_show_sidebar(not small)
+    def setup_breakpoints(self):
+        # Use the window width so the terminal's animation cannot trip a
+        # breakpoint midway through the history animation.
+        def at_width(width, overlay_terminal=False):
+            bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(f"max-width: {width}sp"))
+            if overlay_terminal:
+                bp.add_setter(self.pane, "collapsed", True)
+            self.add_breakpoint(bp)
+            return bp
+
+        history_width = 760
+        chat_fraction = 1 - self.pane.get_sidebar_width_fraction()
+        self.two_panes = at_width(round(history_width / chat_fraction))
+        # Leave space for both chat and history while the latter slides away.
+        at_width(820, overlay_terminal=True)
+        self.compact = at_width(history_width, overlay_terminal=True)
+        self.connect("notify::current-breakpoint", self.sidebar_layout)
+        self.pane.connect("notify::show-sidebar", self.terminal_visibility)
+
+    def sidebar_layout(self, *_):
+        bp = self.get_current_breakpoint()
+        overlay = bp == self.compact or (bp == self.two_panes and self.pane.get_show_sidebar())
+        if overlay == self.sidebar_overlay:
+            return
+        self.sidebar_overlay = overlay
+        if overlay:
+            self.docked_sidebar_visible = self.split.get_show_sidebar()
+            # Switching to overlay immediately would move the chat by the
+            # full sidebar width. Let the native slide finish first.
+            self.split.set_show_sidebar(False)
+            if not self.split.get_sidebar().get_mapped():
+                self.split.set_collapsed(True)
+        else:
+            self.split.set_collapsed(False)
+            self.split.set_show_sidebar(self.docked_sidebar_visible)
+
+    def sidebar_hidden(self, *_):
+        if self.sidebar_overlay:
+            self.split.set_collapsed(True)
+
+    def show_sidebar(self):
+        # F9 or search can interrupt the slide before the sidebar unmaps.
+        self.split.set_collapsed(self.sidebar_overlay)
+        self.split.set_show_sidebar(True)
 
     def toggle_sidebar(self):
-        self.split.set_show_sidebar(not self.split.get_show_sidebar())
+        if self.split.get_show_sidebar():
+            self.split.set_show_sidebar(False)
+        else:
+            self.show_sidebar()
 
     @property
     def terminal(self):
@@ -356,6 +399,7 @@ class Window(Adw.ApplicationWindow):
             self.terminal_panel().agent_event(event)
 
     def terminal_visibility(self, *_):
+        self.sidebar_layout()
         shown = self.pane.get_show_sidebar()
         self.composer.terminal_button.set_tooltip_text(
             tr("Скрыть терминал (Ctrl+`)") if shown else tr("Открыть терминал (Ctrl+`)"))
@@ -366,7 +410,7 @@ class Window(Adw.ApplicationWindow):
             self.composer.text.grab_focus()
 
     def find(self):
-        self.split.set_show_sidebar(True)
+        self.show_sidebar()
         if self.search.get_visible():
             self.search.set_text("")
             self.search.set_visible(False)
@@ -398,7 +442,9 @@ class Window(Adw.ApplicationWindow):
             if item["id"] == self.chat.get("id"):
                 b.add_css_class("selected")
             b.connect("clicked", lambda _, ident=item["id"]: self.open_chat(ident))
-            self.recent.append(b)
+            menu = Gtk.Popover(has_arrow=False)
+            menu.connect("show", lambda popup, chat=item: self.fill_menu(popup, self.chat_actions(chat)))
+            self.recent.append(Gtk.PopoverBin(child=b, popover=menu, handle_input=True))
         if not section:
             self.recent.append(label(tr("Ничего не найдено") if query else tr("Здесь появятся ваши чаты"),
                                      "dim-label", "caption", halign=CENTER, margin_top=22))
@@ -804,8 +850,16 @@ class Window(Adw.ApplicationWindow):
         job.chat["messages"][-1]["stopped"] = True
         self.finish(job)
 
-    def rename(self):
-        entry = Gtk.Entry(text=self.chat["title"], activates_default=True, max_length=120)
+    def live_chat(self, ident):
+        if ident == self.chat.get("id"):
+            return self.chat
+        if ident in self.jobs:
+            return self.jobs[ident].chat
+        return None
+
+    def rename(self, item):
+        ident = item["id"]
+        entry = Gtk.Entry(text=item["title"], activates_default=True, max_length=120)
         dialog = Adw.AlertDialog(heading=tr("Название чата"), extra_child=entry)
         dialog.add_response("cancel", tr("Отмена"))
         dialog.add_response("save", tr("Сохранить"))
@@ -813,38 +867,45 @@ class Window(Adw.ApplicationWindow):
         dialog.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
 
         def response(_, choice):
-            if choice == "save" and entry.get_text().strip():
-                self.chat["title"] = entry.get_text().strip()
-                self.store.save(self.chat)
+            title = entry.get_text().strip()
+            if choice == "save" and title:
+                self.store.rename(ident, title)
+                if chat := self.live_chat(ident):
+                    chat["title"] = title
                 self.history()
 
         dialog.connect("response", response)
         dialog.present(self)
         entry.grab_focus()
 
-    def delete(self):
-        dialog = Adw.AlertDialog(heading=tr("Удалить чат?"), body=self.chat["title"], body_use_markup=False)
+    def delete(self, item):
+        ident = item["id"]
+        dialog = Adw.AlertDialog(heading=tr("Удалить чат?"), body=item["title"], body_use_markup=False)
         dialog.add_response("cancel", tr("Отмена"))
         dialog.add_response("delete", tr("Удалить"))
         dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
 
         def response(_, choice):
             if choice == "delete":
-                if self.busy:
-                    self.stop()
+                if job := self.jobs.pop(ident, None):
+                    job.stream.cancel()
                 for key in list(self.sessions):
-                    if key[0] == self.chat["id"]:
+                    if key[0] == ident:
                         self.sessions.pop(key).cancel()
-                self.store.delete(self.chat["id"])
-                self.chat = None
-                self.new_chat()
+                self.drafts.pop((self.server, ident), None)
+                self.store.delete(ident)
+                if ident == self.chat.get("id"):
+                    self.chat = None
+                    self.new_chat()
+                else:
+                    self.history()
 
         dialog.connect("response", response)
         dialog.present(self)
 
-    def export(self):
+    def export(self, ident):
         dialog = Gtk.FileDialog(title=tr("Экспорт в Markdown"), initial_name="LChat.md")
-        text = export_markdown(self.chat)
+        text = export_markdown(self.live_chat(ident) or self.store.load(ident))
 
         def save(dlg, result):
             try:

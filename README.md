@@ -52,7 +52,7 @@ LChat supports HTTP, HTTPS and reverse proxy paths. It does not support password
 - **Replies:** Watch text stream in, stop generation, or switch chats while a reply is in progress. Edit your last message or regenerate the reply to replace the previous version.
 - **Markdown:** Read headings, lists, tasks, quotes, links and tables. Fenced code blocks with a language tag get syntax highlighting, including single-line examples. Inline code stays monochrome. Copy a code block or the entire Markdown reply. LChat displays HTML as text and does not fetch remote images.
 - **Attachments:** Add up to four files per message. Each file can be UTF-8 text up to 256 KiB or a PNG, JPEG or WebP image up to 8 MiB. Images require a vision model.
-- **History:** Search by title, rename or delete a chat, or export it to Markdown. Exports include attachment names and omit file contents.
+- **History:** Search by title or right-click a chat to rename, export or delete it without switching conversations. Markdown exports include attachment names and omit file contents.
 - **Appearance:** Choose a light, dark or system theme and one of nine accent colors, or use the system accent. Preview colors live, then click **Apply** to save. Closing Settings discards unapplied changes.
 - **Generation:** Temperature, context size and the system prompt apply to future requests across all chats.
 
@@ -137,6 +137,8 @@ Manual and agent commands can run `rustc`, `cargo` and other tools installed in 
 ### Manual tabs
 
 Click the terminal icon beside **Thinking** or press `` Ctrl+` `` to open the [terminal panel](docs/terminal.png). It appears on the right, or over the chat in narrow windows. Click **+** for another tab in the current folder. Click the folder name to choose a different directory. Each tab keeps its own output, draft and command history.
+
+If there isn't room for both sidebars, chat history slides out of the way until you close the terminal. History you hid with `F9` stays hidden.
 
 The `$` prompt appears when the tab is ready for a command. It disappears while a command runs and returns when the process exits or stops. You can use another idle tab in the meantime.
 

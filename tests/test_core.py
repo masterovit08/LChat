@@ -178,6 +178,99 @@ class TestTransport(unittest.TestCase):
         return window, directory, wait_until
 
     @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    def test_sidebar_with_terminal(self):
+        from lchat import agent
+
+        window, directory, wait_until = self.open_window()
+        history = window.split
+        self.assertTrue(history.get_show_sidebar())
+        window.toggle_sidebar()
+        window.open_terminal(agent.Workspace(directory.name))
+        wait_until(history.get_collapsed)
+        window.toggle_terminal()
+        wait_until(lambda: not history.get_collapsed() and not window.terminals.get_mapped())
+        self.assertFalse(history.get_show_sidebar())
+
+        window.toggle_sidebar()
+        wait_until(lambda: history.get_content().get_width() < history.get_width())
+        window.toggle_terminal()
+        wait_until(history.get_collapsed)
+        self.assertFalse(history.get_show_sidebar())
+        window.toggle_sidebar()
+        self.assertTrue(history.get_show_sidebar())
+        window.new_chat()
+        self.assertFalse(history.get_show_sidebar())
+        window.toggle_terminal()
+        wait_until(lambda: not history.get_collapsed())
+        self.assertTrue(history.get_show_sidebar())
+
+    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    def test_history_menu(self):
+        from lchat.ui import Gtk
+
+        window, directory, wait_until = self.open_window()
+        window.select_model("b:2")
+        wait_until(window.composer.agent_button.get_sensitive)
+        window.set_workspace(directory.name)
+        wait_until(lambda: window.workspace)
+        self.httpd.reply = (
+            b'{"message":{"tool_calls":[{"function":{"name":"create_file",'
+            b'"arguments":{"path":"pending.txt","content":"test"}}}]},"done":true}\n'
+        )
+        window.composer.insert("Background")
+        window.send()
+        ident = window.chat["id"]
+        job = window.jobs[ident]
+        wait_until(lambda: job.pending)
+        window.new_chat()
+        active = window.chat
+        window.composer.insert("Keep this draft")
+
+        def menu():
+            row = window.recent.get_last_child()
+            self.assertTrue(row.get_handle_input())
+            wait_until(row.get_mapped)
+            row.popup()
+            popup = row.get_popover()
+            wait_until(popup.get_visible)
+            return popup.get_child()
+
+        def respond(choice):
+            dialog = window.get_visible_dialog()
+            dialog.set_close_response(choice)
+            dialog.close()
+            wait_until(lambda: not window.get_visible_dialog())
+
+        actions = menu()
+        rename = actions.get_first_child()
+        self.assertIs(rename.get_next_sibling().get_next_sibling(), actions.get_last_child())
+        rename.emit("clicked")
+        entry = window.get_visible_dialog().get_extra_child()
+        self.assertEqual(entry.get_text(), "Background")
+        entry.set_text("Renamed")
+        respond("save")
+        self.assertEqual(job.chat["title"], "Renamed")
+        self.assertEqual(window.store.load(ident)["title"], "Renamed")
+        self.assertTrue(job.pending)
+
+        exported = []
+        window.export = exported.append
+        menu().get_first_child().get_next_sibling().emit("clicked")
+        self.assertEqual(exported, [ident])
+        menu().get_last_child().emit("clicked")
+        self.assertEqual(window.get_visible_dialog().get_body(), "Renamed")
+        respond("cancel")
+        self.assertIn(ident, window.jobs)
+        menu().get_last_child().emit("clicked")
+        respond("delete")
+        self.assertTrue(job.stream.cancelled.is_set())
+        self.assertNotIn(ident, window.jobs)
+        self.assertFalse(window.store.history(window.server))
+        self.assertFalse((Path(directory.name) / "pending.txt").exists())
+        self.assertIs(window.chat, active)
+        self.assertEqual(window.composer.value(), "Keep this draft")
+
+    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
     def test_thinking_controls(self):
         from lchat import dialogs
         from lchat.conversation import Answer
@@ -630,6 +723,7 @@ class TestTransport(unittest.TestCase):
         session = job.session
         cancelled = threading.Event()
         window.toggle_terminal()
+        window.split.set_show_sidebar(False)
         running = session.run({"command": "echo partial; sleep 30", "tab_id": tab_id}, cancelled)
         self.assertEqual(running["tab_id"], tab_id)
         wait_until(lambda: "partial" in agent_terminal.output.get_text())
@@ -680,6 +774,9 @@ class TestTransport(unittest.TestCase):
         self.assertEqual(manual.output.get_text(), "")
         window.terminals.view.close_page(manual.page)
         window.terminals.view.set_selected_page(terminal.page)
+        window.toggle_terminal()
+        wait_until(lambda: not window.terminals.get_mapped())
+        self.assertFalse(window.split.get_show_sidebar())
         saved = window.store.load(ident)["messages"][-1]
         self.assertEqual([entry.get("tab_id") for entry in saved["actions"]], [tab_id, None, tab_id])
         self.assertEqual(saved["actions"][1]["name"], "run_command")
@@ -824,7 +921,9 @@ class TestStore(unittest.TestCase):
             chat = dict(server="http://a", title="Test", model="one",
                         messages=[{"role": "assistant", "content": "Answer"}])
             saved = store.save(chat)
+            store.rename(chat["id"], "New title")
             self.assertTrue(store.save_context_limit(chat["id"], saved, 4096))
+            self.assertEqual(store.load(chat["id"])["title"], "New title")
             self.assertEqual(store.load(chat["id"])["messages"][-1]["context_limit"], 4096)
             chat["messages"][-1] = {"role": "assistant", "content": "Retry"}
             store.save(chat)

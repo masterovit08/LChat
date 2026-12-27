@@ -81,6 +81,10 @@ class Store:
                 (limit, chat_id, updated),
             ).rowcount
 
+    def rename(self, chat_id, title):
+        with self.db:
+            self.db.execute("UPDATE chats SET title=? WHERE id=?", (title, chat_id))
+
     def delete(self, chat_id):
         with self.db:
             self.db.execute("DELETE FROM chats WHERE id=?", (chat_id,))

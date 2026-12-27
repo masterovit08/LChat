@@ -2,6 +2,7 @@ from threading import Event, Thread
 
 from .i18n import LANGUAGES, tr
 from . import agent, ollama, shell
+from .store import UI_SCALES
 from .ui import (ACCENTS, Adw, Gdk, Gtk, GLib, Pango, CENTER, column, row, label, icon, button, scroll,
                  clear, truncated)
 
@@ -640,7 +641,7 @@ def servers(window):
 def accent_picker(window):
     box = column(10, css_classes=["accent-picker"])
     heading = row(8)
-    heading.append(truncated(tr("Акцентный цвет")))
+    heading.append(label(tr("Акцентный цвет"), wrap=True, hexpand=True))
     current = label(tr(ACCENTS[window.accent]), "dim-label")
     heading.append(current)
     box.append(heading)
@@ -664,27 +665,34 @@ def accent_picker(window):
 
 
 def preferences(window):
-    dialog = Adw.Dialog(title=tr("Настройки"), content_width=490, content_height=710)
+    dialog = Adw.Dialog(title=tr("Настройки"), content_width=510, content_height=760)
     body, header = dialog_body(dialog)
     save = Gtk.Button(label=tr("Применить"), css_classes=["suggested-action"], valign=CENTER)
     header.pack_end(save)
     settings = window.store.settings
     look = Adw.PreferencesGroup(title=tr("Оформление"))
     languages = list(LANGUAGES)
-    language = Adw.ComboRow(title=tr("Язык интерфейса"), model=Gtk.StringList.new(list(LANGUAGES.values())))
+    language = Adw.ComboRow(title=tr("Язык интерфейса"), use_subtitle=True,
+                            model=Gtk.StringList.new(list(LANGUAGES.values())))
     language.set_selected(languages.index(settings["language"]))
     look.add(language)
-    theme = Adw.ComboRow(title=tr("Тема"), model=Gtk.StringList.new(
+    scale = Adw.ComboRow(title=tr("Масштаб интерфейса"), use_subtitle=True,
+                         model=Gtk.StringList.new([f"{value}%" for value in UI_SCALES]))
+    scale.set_selected(UI_SCALES.index(settings["ui_scale"]))
+    scale.connect("notify::selected", lambda row, _: window.set_ui_scale(UI_SCALES[row.get_selected()]))
+    look.add(scale)
+    theme = Adw.ComboRow(title=tr("Тема"), use_subtitle=True, model=Gtk.StringList.new(
         [tr("Как в системе"), tr("Светлая"), tr("Тёмная")]))
     theme.set_selected(settings["theme"])
     look.add(theme)
     look.add(Adw.PreferencesRow(child=accent_picker(window), activatable=False, selectable=False))
     dialog.connect("closed", lambda _: window.set_accent(settings["accent"]))
+    dialog.connect("closed", lambda _: window.set_ui_scale(settings["ui_scale"]))
     body.append(look)
     reasoning = Adw.PreferencesGroup(title=tr("Рассуждения"))
     show = Adw.SwitchRow(title=tr("Показывать рассуждения"), active=settings["show_thinking"])
     reasoning.add(show)
-    expand = Adw.ComboRow(title=tr("Состояние по умолчанию"), model=Gtk.StringList.new(
+    expand = Adw.ComboRow(title=tr("Состояние по умолчанию"), use_subtitle=True, model=Gtk.StringList.new(
         [tr("Развёрнуты"), tr("Свёрнуты")]))
     expand.set_selected(0 if settings["expand_thinking"] else 1)
     expand.set_sensitive(show.get_active())
@@ -698,7 +706,7 @@ def preferences(window):
     temp.set_value(settings["temperature"])
     group.add(temp)
     sizes = [0, 2048, 4096, 8192, 16384, 32768, 65536, 131072]
-    context = Adw.ComboRow(title=tr("Контекст, токенов"), model=Gtk.StringList.new(
+    context = Adw.ComboRow(title=tr("Контекст, токенов"), use_subtitle=True, model=Gtk.StringList.new(
         [tr("Как в Ollama")] + [str(x) for x in sizes[1:]]))
     context.set_selected(sizes.index(settings["context"]))
     group.add(context)
@@ -718,6 +726,7 @@ def preferences(window):
         if expanded != settings["expand_thinking"]:
             window.reasoning_states.clear()
         window.store.preferences(theme=theme.get_selected(), accent=window.accent, language=code,
+                                 ui_scale=UI_SCALES[scale.get_selected()],
                                  show_thinking=show.get_active(), expand_thinking=expanded,
                                  system=buf.get_text(*buf.get_bounds(), False),
                                  temperature=round(temp.get_value(), 2), context=sizes[context.get_selected()])

@@ -8,6 +8,10 @@ from .ollama import DEFAULT_SERVER
 from .timeline import turns
 
 
+UI_SCALES = (90, 100, 110, 120, 125, 130, 140, 150)
+DEFAULT_UI_SCALE = 110
+
+
 class Store:
     def __init__(self, directory):
         path = Path(directory)
@@ -24,11 +28,14 @@ class Store:
         """)
         self.settings = dict(server=DEFAULT_SERVER, models={}, temperature=0.7,
                              thinking_modes={}, show_thinking=True, expand_thinking=True,
-                             system="", context=0, theme=0, accent="purple", language=DEFAULT_LANGUAGE)
+                             system="", context=0, theme=0, accent="purple", language=DEFAULT_LANGUAGE,
+                             ui_scale=DEFAULT_UI_SCALE)
         for row in self.db.execute("SELECT * FROM settings"):
             self.settings[row["key"]] = json.loads(row["value"])
         if self.settings["language"] not in LANGUAGES:
             self.settings["language"] = DEFAULT_LANGUAGE
+        if self.settings["ui_scale"] not in UI_SCALES:
+            self.settings["ui_scale"] = DEFAULT_UI_SCALE
 
     def preferences(self, **kwargs):
         with self.db:

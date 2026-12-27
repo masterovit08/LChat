@@ -54,6 +54,7 @@ LChat supports HTTP, HTTPS and reverse proxy paths. It does not support password
 - **Attachments:** Add up to four files per message. Each file can be UTF-8 text up to 256 KiB or a PNG, JPEG or WebP image up to 8 MiB. Images require a vision model.
 - **History:** Search by title or right-click a chat to rename, export or delete it without switching conversations. Markdown exports include attachment names and omit file contents.
 - **Appearance:** Choose a light, dark or system theme and one of nine accent colors, or use the system accent. Preview colors live, then click **Apply** to save. Closing Settings discards unapplied changes.
+- **Interface scale:** In [Settings → Appearance](docs/palette.png), preview sizes from 90% to 150% and click **Apply** to save. LChat starts at 110% of your desktop text scale. Choose 100% to match the desktop. Messages and the composer widen together as you expand the window, and taller windows show more lines of your draft before it scrolls.
 - **Generation:** Temperature, context size and the system prompt apply to future requests across all chats.
 
 ### Thinking and reasoning

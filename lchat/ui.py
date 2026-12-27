@@ -4,7 +4,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from .i18n import tr
 from . import APP_ID
@@ -43,7 +43,7 @@ def truncated(text, *classes):
     return label(text, *classes, ellipsize=Pango.EllipsizeMode.END, hexpand=True)
 
 
-def icon(name, size=16):
+def icon(name, size=None):
     if name in ("bulb", "code", "compare", "tune", "chat", "logo", "terminal"):
         filename = APP_ID + ".svg" if name == "logo" else name + "-symbolic.svg"
         image = Gtk.Image.new_from_file(str(ART / filename))
@@ -51,7 +51,10 @@ def icon(name, size=16):
         image = Gtk.Image.new_from_icon_name(name + "-symbolic")
     if name == "logo":
         image.add_css_class("brand-art")
-    image.set_pixel_size(size)
+    if size is not None:
+        image.set_pixel_size(size)
+    else:
+        image.add_css_class("ui-icon")
     return image
 
 

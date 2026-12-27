@@ -29,11 +29,10 @@ def welcome(window):
     box.append(label(title, "welcome-title", halign=CENTER, wrap=True,
                      justify=Gtk.Justification.CENTER, margin_top=8))
     if online:
-        grid = column(10, margin_top=28)
-        for i, (name, title, prompt, color) in enumerate(PROMPTS):
-            if i % 2 == 0:
-                pair = row(10, homogeneous=True)
-                grid.append(pair)
+        grid = Gtk.FlowBox(min_children_per_line=1, max_children_per_line=2, homogeneous=True,
+                           row_spacing=10, column_spacing=10, margin_top=28,
+                           selection_mode=Gtk.SelectionMode.NONE, css_classes=["prompts"])
+        for name, title, prompt, color in PROMPTS:
             line = row(10)
             image = icon(name, 19)
             image.set_css_classes(["prompt-icon", color])
@@ -41,7 +40,7 @@ def welcome(window):
             line.append(label(tr(title), "prompt-label", wrap=True))
             b = Gtk.Button(child=line, css_classes=["prompt"])
             b.connect("clicked", lambda _, p=prompt: window.composer.insert(tr(p)))
-            pair.append(b)
+            grid.append(b)
         box.append(grid)
     else:
         box.append(label(tr(window.status), "dim-label", wrap=True, max_width_chars=42,
@@ -67,10 +66,11 @@ class Composer(Gtk.Box):
         self.text = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, css_classes=["input"],
                                  accepts_tab=False, top_margin=4, bottom_margin=4)
         self.buffer = self.text.get_buffer()
-        overlay = Gtk.Overlay(child=scroll(self.text, min_content_height=30, min_content_width=1,
-                                          max_content_height=145, propagate_natural_height=True))
+        self.input_scroll = scroll(self.text, min_content_height=44, min_content_width=1,
+                                   max_content_height=190, propagate_natural_height=True)
+        overlay = Gtk.Overlay(child=self.input_scroll)
         self.placeholder = label(tr("Напишите сообщение…"), "placeholder", can_target=False,
-                                 valign=START, margin_top=4)
+                                 ellipsize=Pango.EllipsizeMode.END, valign=START, margin_top=4)
         overlay.add_overlay(self.placeholder)
         self.append(overlay)
         tools = row(6)
@@ -104,13 +104,12 @@ class Composer(Gtk.Box):
         self.submit = button("go-up", tr("Отправить (Enter)"), self.send, "suggested-action", "circular", "send")
         tools.append(self.submit)
         toolbar = Adw.BreakpointBin(child=tools, width_request=250, height_request=38)
-        compact = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 590sp"))
-        compact.add_setter(hint, "visible", False)
-        toolbar.add_breakpoint(compact)
-        narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 370sp"))
-        narrow.add_setter(hint, "visible", False)
-        narrow.add_setter(thinking_label, "visible", False)
-        toolbar.add_breakpoint(narrow)
+        labels = (hint, thinking_label, self.agent_label)
+        for count, width in enumerate((590, 370, 235), start=1):
+            bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(f"max-width: {width}sp"))
+            for widget in labels[:count]:
+                bp.add_setter(widget, "visible", False)
+            toolbar.add_breakpoint(bp)
         self.append(toolbar)
         self.context_row = row(10, visible=False, margin_start=6, margin_end=6, margin_bottom=2)
         self.context_label = label("", "caption", "context-label", ellipsize=Pango.EllipsizeMode.END)

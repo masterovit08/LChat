@@ -19,6 +19,7 @@ window:not(.accent-system), button.swatch:not(.accent-system) {
   --accent-fg-color: white;
 }
 .brand-art { filter: var(--art-filter, none); }
+.ui-icon, .send image { -gtk-icon-size: 12pt; }
 .accent-picker { padding: 12px 14px 15px; }
 button.swatch {
   min-width: 26px;
@@ -56,6 +57,7 @@ button.swatch:checked { box-shadow: inset 0 0 0 2px rgba(0,0,0,.2); }
 .selector > button { border-radius: 12px; padding: 5px 12px; }
 .model-row { padding: 9px 10px; font-weight: normal; }
 .welcome-title { font-weight: 800; font-size: 2em; letter-spacing: -1px; }
+.prompts > flowboxchild { padding: 0; }
 .prompt {
   background: color-mix(in srgb, var(--view-bg-color) 85%, transparent);
   border-radius: 15px;
@@ -73,7 +75,7 @@ button.swatch:checked { box-shadow: inset 0 0 0 2px rgba(0,0,0,.2); }
 .orange { color: #ea8c37; background: rgba(250,156,55,.14); }
 .composer {
   background: var(--view-bg-color);
-  padding: 12px 14px 10px;
+  padding: .9em 14px .75em;
   border-radius: 21px;
   border: 1px solid var(--line);
   box-shadow: 0 3px 12px rgba(18,15,51,.065);
@@ -126,8 +128,8 @@ button.swatch:checked { box-shadow: inset 0 0 0 2px rgba(0,0,0,.2); }
   min-height: 24px;
 }
 .console-output { line-height: 1.35; }
-.input, .input text { background: transparent; font-size: 1.055em; }
-.input { margin: 0 4px; }
+.input, .input text { background: transparent; }
+.input { margin: 0 4px; font-size: 1.055em; }
 .placeholder { color: var(--muted); font-size: 1.055em; margin-left: 4px; }
 .send { min-width: 38px; min-height: 38px; padding: 0; }
 .jump {

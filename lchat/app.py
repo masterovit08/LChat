@@ -8,8 +8,12 @@ from .i18n import set_language, tr
 from . import APP_ID, agent, dialogs, ollama, timeline
 from .conversation import Answer, Composer, approval_card, question, welcome
 from .store import Store, export_markdown
-from .ui import (ACCENTS, Adw, CENTER, Gdk, Gio, GLib, Gtk, button, clear, column, icon,
+from .ui import (ACCENTS, Adw, CENTER, Gdk, Gio, GLib, GObject, Gtk, button, clear, column, icon,
                  label, row, scroll, truncated)
+
+
+def chat_column(child):
+    return Adw.Clamp(child=child, maximum_size=1120, tightening_threshold=820)
 
 
 class Job:
@@ -124,6 +128,7 @@ class Window(Adw.ApplicationWindow):
                                          show_sidebar=False, pin_sidebar=True, enable_show_gesture=False,
                                          min_sidebar_width=320, max_sidebar_width=640,
                                          sidebar_width_fraction=.4)
+        self.set_ui_scale(self.store.settings["ui_scale"])
         self.toasts.set_child(self.pane)
         self.setup_sidebar()
         self.setup_content()
@@ -141,6 +146,16 @@ class Window(Adw.ApplicationWindow):
         schemes = [Adw.ColorScheme.DEFAULT, Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK]
         Adw.StyleManager.get_default().set_color_scheme(schemes[self.store.settings["theme"]])
         self.set_accent(self.store.settings["accent"])
+
+    def set_ui_scale(self, percent):
+        # GTK's application override scales fonts and libadwaita's sp units
+        # together. Always start from the desktop DPI, even during preview.
+        settings = self.get_settings()
+        settings.props.gtk_xft_dpi = round(self.get_application().desktop_dpi * percent / 100)
+        # Neither overlay should force the window wider than its minimum.
+        limit = Adw.LengthUnit.SP.from_px(self.props.width_request, settings)
+        self.split.set_min_sidebar_width(min(245, limit))
+        self.pane.set_min_sidebar_width(min(320, limit))
 
     def update_language(self):
         """Rebuild translated controls without interrupting jobs or the terminal."""
@@ -196,6 +211,10 @@ class Window(Adw.ApplicationWindow):
         brand.append(icon("logo", 32))
         brand.append(label("LChat", "brand"))
         header.pack_start(brand)
+        # At large scales the overlay can cover the entire window.
+        hide = button("go-previous", tr("Скрыть историю чатов (F9)"), self.toggle_sidebar)
+        self.split.bind_property("collapsed", hide, "visible", GObject.BindingFlags.SYNC_CREATE)
+        header.pack_end(hide)
         header.pack_end(button("system-search", tr("Поиск по чатам (Ctrl+F)"), self.find))
         view.add_top_bar(header)
         box = column(10, margin_start=12, margin_end=12, margin_top=8, margin_bottom=12)
@@ -252,7 +271,7 @@ class Window(Adw.ApplicationWindow):
         self.banner.connect("button-clicked", lambda _: self.show_servers())
         box.append(self.banner)
         self.messages = column(30, margin_top=18, margin_bottom=20, margin_start=20, margin_end=20)
-        self.thread = Adw.Clamp(child=self.messages, maximum_size=820, tightening_threshold=630)
+        self.thread = chat_column(self.messages)
         self.page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.scroller = scroll(self.page, vexpand=True)
         self.adjustment = self.scroller.get_vadjustment()
@@ -272,9 +291,16 @@ class Window(Adw.ApplicationWindow):
         self.edit_bar.connect("button-clicked", lambda *_: self.cancel_edit())
         bottom.append(self.edit_bar)
         bottom.append(self.composer)
-        box.append(Adw.Clamp(child=bottom, maximum_size=820, tightening_threshold=630))
+        box.append(chat_column(bottom))
         view.set_content(box)
-        self.split.set_content(view)
+        content = Adw.BreakpointBin(child=view, width_request=320, height_request=400)
+        for condition, minimum, maximum in (("max-height: 560px", 32, 120),
+                                             ("min-height: 900px", 64, 260)):
+            bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(condition))
+            bp.add_setter(self.composer.input_scroll, "min-content-height", minimum)
+            bp.add_setter(self.composer.input_scroll, "max-content-height", maximum)
+            content.add_breakpoint(bp)
+        self.split.set_content(content)
 
     def chat_actions(self, item):
         return [("document-edit", tr("Переименовать"), lambda: self.rename(item)),
@@ -673,7 +699,8 @@ class Window(Adw.ApplicationWindow):
 
     def bottom(self):
         adj = self.adjustment
-        adj.set_value(max(0, adj.get_upper() - adj.get_page_size()))
+        # A tall welcome page should start at its heading, not its last prompt.
+        adj.set_value(max(0, adj.get_upper() - adj.get_page_size()) if self.chat and self.chat["messages"] else 0)
 
     def position_changed(self, adj):
         self.follow = adj.get_upper() - adj.get_page_size() - adj.get_value() < 65
@@ -958,6 +985,8 @@ class Application(Adw.Application):
 
     def do_startup(self):
         Adw.Application.do_startup(self)
+        dpi = Gtk.Settings.get_default().props.gtk_xft_dpi
+        self.desktop_dpi = dpi if dpi > 0 else 96 * 1024
         provider = Gtk.CssProvider()
         provider.load_from_path(str(Path(__file__).with_name("style.css")))
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,

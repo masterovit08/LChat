@@ -7,7 +7,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from lchat import ollama
-from lchat.store import Store, export_markdown
+from lchat.store import UI_SCALES, Store, export_markdown
+
+
+def widgets(parent):
+    child = parent.get_first_child()
+    while child:
+        yield child
+        yield from widgets(child)
+        child = child.get_next_sibling()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -178,6 +186,67 @@ class TestTransport(unittest.TestCase):
         return window, directory, wait_until
 
     @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    def test_ui_scale(self):
+        from lchat import dialogs
+        from lchat.ui import Adw, Gtk
+
+        window, directory, wait_until = self.open_window()
+        window.composer.insert("Keep this draft")
+        window.toggle_sidebar()
+        settings = window.get_settings()
+        base = self.app.desktop_dpi
+        self.assertEqual(settings.props.gtk_xft_dpi, round(base * 1.1))
+
+        def preferences():
+            dialogs.preferences(window)
+            dialog = window.get_visible_dialog()
+            scale = next(w for w in widgets(dialog) if isinstance(w, Adw.ComboRow)
+                         and w.get_title() == "Масштаб интерфейса")
+            return dialog, scale
+
+        dialog, scale = preferences()
+        self.assertEqual(UI_SCALES[scale.get_selected()], 110)
+        scale.set_selected(UI_SCALES.index(150))
+        self.assertEqual(settings.props.gtk_xft_dpi, round(base * 1.5))
+        self.assertEqual(window.store.settings["ui_scale"], 110)
+        dialog.close()
+        wait_until(lambda: not window.get_visible_dialog())
+        self.assertEqual(settings.props.gtk_xft_dpi, round(base * 1.1))
+        self.assertFalse(window.split.get_show_sidebar())
+
+        dialog, scale = preferences()
+        scale.set_selected(UI_SCALES.index(100))
+        self.assertEqual(settings.props.gtk_xft_dpi, base)
+        scale.set_selected(UI_SCALES.index(125))
+        save = next(w for w in widgets(dialog) if isinstance(w, Gtk.Button) and w.get_label() == "Применить")
+        save.emit("clicked")
+        wait_until(lambda: not window.get_visible_dialog())
+        self.assertEqual(settings.props.gtk_xft_dpi, round(base * 1.25))
+        self.assertEqual(window.composer.value(), "Keep this draft")
+        store = Store(directory.name)
+        self.addCleanup(store.db.close)
+        self.assertEqual(store.settings["ui_scale"], 125)
+
+    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    def test_composer_resize(self):
+        window, _, wait_until = self.open_window()
+        composer = window.composer
+        window.set_default_size(380, 520)
+        window.set_ui_scale(150)
+        wait_until(lambda: composer.input_scroll.get_max_content_height() == 120 and composer.submit.get_mapped())
+        self.assertLessEqual(composer.get_width(), window.get_width())
+        self.assertTrue(composer.terminal_button.get_mapped())
+        self.assertGreater(window.thread.get_maximum_size(), 820)
+        small_width = composer.get_width()
+        composer.insert("line\n" * 25)
+        wait_until(lambda: composer.input_scroll.get_height() == 120)
+        window.set_ui_scale(110)
+        window.set_default_size(1100, 740)
+        wait_until(lambda: composer.input_scroll.get_height() == 190)
+        self.assertGreater(composer.get_width(), small_width)
+        self.assertEqual(composer.value(), "line\n" * 25)
+
+    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
     def test_sidebar_with_terminal(self):
         from lchat import agent
 
@@ -275,13 +344,6 @@ class TestTransport(unittest.TestCase):
         from lchat import dialogs
         from lchat.conversation import Answer
         from lchat.ui import Adw, Gtk
-
-        def widgets(parent):
-            child = parent.get_first_child()
-            while child:
-                yield child
-                yield from widgets(child)
-                child = child.get_next_sibling()
 
         window, directory, wait_until = self.open_window()
         window.select_model("b:2")
@@ -421,13 +483,6 @@ class TestTransport(unittest.TestCase):
     def test_agent_timeline(self):
         from lchat.conversation import Answer
         from lchat.ui import Gtk
-
-        def widgets(parent):
-            child = parent.get_first_child()
-            while child:
-                yield child
-                yield from widgets(child)
-                child = child.get_next_sibling()
 
         def labels(parent):
             return [w.get_text() for w in widgets(parent) if isinstance(w, Gtk.Label)]
@@ -822,13 +877,6 @@ class TestTransport(unittest.TestCase):
         self.assertEqual(prompts, ["Создай файл", "Прочитай через Bash", "Измени два фрагмента", "Возврат"])
         self.assertNotIn("workspace_key", str(self.httpd.body))
 
-        def widgets(parent):
-            child = parent.get_first_child()
-            while child:
-                yield child
-                yield from widgets(child)
-                child = child.get_next_sibling()
-
         def language_dialog(title):
             dialogs.preferences(window)
             dialog = window.get_visible_dialog()
@@ -915,6 +963,15 @@ class TestTransport(unittest.TestCase):
 
 
 class TestStore(unittest.TestCase):
+    def test_invalid_ui_scale(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(directory)
+            store.preferences(ui_scale=0)
+            store.db.close()
+            store = Store(directory)
+            self.addCleanup(store.db.close)
+            self.assertEqual(store.settings["ui_scale"], 110)
+
     def test_late_context_limit(self):
         with tempfile.TemporaryDirectory() as directory:
             store = Store(directory)

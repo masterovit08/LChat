@@ -309,6 +309,15 @@ EN = {
 
     # Terminal
     "Новая вкладка": "New tab",
+    "Новая вкладка. Правый щелчок — выбрать оболочку.": "New tab. Right-click to choose a shell.",
+    "Перетащите для изменения ширины. Двойной щелчок — сброс.":
+        "Drag to resize. Double-click to reset.",
+    "Оболочка по умолчанию": "Default shell",
+    "Для новых вкладок. Агент всегда использует Bash.": "For new tabs. The agent always uses Bash.",
+    "Оболочки не найдены": "No shells found",
+    "Оболочка {} недоступна. Выберите другую.": "{} is unavailable. Choose another shell.",
+    "Недопустимая оболочка.": "Invalid shell.",
+    "{} · система": "{} · system",
     "Остановить процесс и закрыть вкладку?": "Stop the process and close this tab?",
     "Не удалось определить путь на компьютере. Выберите папку заново.":
         "Cannot resolve the host path. Select the folder again.",

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .i18n import DEFAULT_LANGUAGE, LANGUAGES, tr
 from .ollama import DEFAULT_SERVER
+from .shell import SHELLS
 from .timeline import turns
 
 
@@ -29,13 +30,19 @@ class Store:
         self.settings = dict(server=DEFAULT_SERVER, models={}, temperature=0.7,
                              thinking_modes={}, show_thinking=True, expand_thinking=True,
                              system="", context=0, theme=0, accent="purple", language=DEFAULT_LANGUAGE,
-                             ui_scale=DEFAULT_UI_SCALE)
+                             ui_scale=DEFAULT_UI_SCALE, default_shell="Bash", terminal_width=None)
         for row in self.db.execute("SELECT * FROM settings"):
             self.settings[row["key"]] = json.loads(row["value"])
         if self.settings["language"] not in LANGUAGES:
             self.settings["language"] = DEFAULT_LANGUAGE
         if self.settings["ui_scale"] not in UI_SCALES:
             self.settings["ui_scale"] = DEFAULT_UI_SCALE
+        name = self.settings["default_shell"]
+        if not isinstance(name, str) or name not in SHELLS:
+            self.settings["default_shell"] = "Bash"
+        width = self.settings["terminal_width"]
+        if not isinstance(width, int) or not 320 <= width <= 16384:
+            self.settings["terminal_width"] = None
 
     def preferences(self, **kwargs):
         with self.db:

@@ -254,12 +254,34 @@ class AgentMenu(Gtk.Popover):
         self.window.composer.text.grab_focus()
 
 
+def load_shells(ready):
+    # flatpak-spawn talks to the host over D-Bus. Keep it off the GTK thread.
+    def worker():
+        GLib.idle_add(ready, shell.available_shells())
+
+    Thread(target=worker, daemon=True).start()
+
+
 class TerminalTabs(Gtk.Box):
     def __init__(self, window):
         super().__init__(css_classes=["terminal-pane"])
+        self.window = window
+        self.handle = Gtk.Box(hexpand=False, css_classes=["terminal-handle"])
+        self.handle.set_cursor_from_name("col-resize")
+        self.handle.append(Gtk.Box(valign=CENTER, halign=CENTER, hexpand=True, can_target=False))
+        self.append(self.handle)
+        # Track the pointer relative to the stationary window, not the moving handle.
+        self.drag = Gtk.GestureDrag(button=1)
+        self.drag.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        self.drag.connect("drag-begin", self.drag_begin)
+        self.drag.connect("drag-update", self.drag_update)
+        self.drag.connect("drag-end", self.drag_end)
+        window.add_controller(self.drag)
+        reset = Gtk.GestureClick(button=1)
+        reset.connect("pressed", self.reset_width)
+        self.handle.add_controller(reset)
         toolbar = Adw.ToolbarView(hexpand=True)
         self.append(toolbar)
-        self.window = window
         self.view = Adw.TabView()
         self.view.connect("close-page", self.close_tab)
         self.view.connect("notify::selected-page", self.selected)
@@ -276,8 +298,60 @@ class TerminalTabs(Gtk.Box):
         header.pack_end(self.clear)
         toolbar.add_top_bar(header)
         self.plus = button("list-add", "", lambda: self.add(self.current.workspace))
-        toolbar.add_top_bar(Adw.TabBar(view=self.view, autohide=False, end_action_widget=self.plus))
+        self.shell_menu = Gtk.Popover(has_arrow=False)
+        self.shell_menu.connect("show", self.show_shells)
+        picker = Gtk.PopoverBin(child=self.plus, popover=self.shell_menu, handle_input=True)
+        toolbar.add_top_bar(Adw.TabBar(view=self.view, autohide=False, end_action_widget=picker))
         self.update_language()
+
+    def drag_begin(self, gesture, x, y):
+        self.drag_width = None
+        if self.window.pick(x, y, Gtk.PickFlags.DEFAULT) != self.handle:
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+            return
+        self.start_width = self.get_width()
+
+    def drag_update(self, gesture, dx, dy):
+        if self.drag_width is None and abs(dx) < 3:
+            return
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        self.drag_width = self.window.resize_terminal(self.start_width - dx)
+
+    def drag_end(self, *_):
+        if self.drag_width is not None and not self.window.closing:
+            self.window.store.preferences(terminal_width=self.drag_width)
+
+    def reset_width(self, gesture, presses, x, y):
+        if presses == 2:
+            self.window.set_terminal_width(None)
+            self.window.store.preferences(terminal_width=None)
+
+    def show_shells(self, menu):
+        box = column(2, width_request=190)
+        box.append(label(tr("Новая вкладка"), "heading", "caption", "dim-label", margin_start=10, margin_top=4))
+        spinner = Adw.Spinner(height_request=24)
+        box.append(spinner)
+        menu.set_child(box)
+
+        def choose(button, name):
+            button.get_ancestor(Gtk.Popover).popdown()
+            self.add(self.current.workspace, shell_name=name)
+
+        def ready(names):
+            box.remove(spinner)
+            if not names:
+                box.append(label(tr("Оболочки не найдены"), "dim-label"))
+            for name in names:
+                line = row(10)
+                line.append(icon("terminal"))
+                line.append(label(name, hexpand=True))
+                if name == self.window.store.settings["default_shell"]:
+                    line.append(icon("object-select"))
+                item = Gtk.Button(child=line, css_classes=["flat"])
+                item.connect("clicked", choose, name)
+                box.append(item)
+
+        load_shells(ready)
 
     @property
     def current(self):
@@ -287,8 +361,9 @@ class TerminalTabs(Gtk.Box):
     def pages(self):
         return [self.view.get_nth_page(i) for i in range(self.view.get_n_pages())]
 
-    def add(self, workspace, tab=None):
-        terminal = Terminal(self, workspace, tab)
+    def add(self, workspace, tab=None, *, shell_name=None):
+        name = "Bash" if tab else shell_name or self.window.store.settings["default_shell"]
+        terminal = Terminal(self, workspace, tab, name)
         page = self.view.append(terminal)
         terminal.page = page
         terminal.update_language()
@@ -307,9 +382,10 @@ class TerminalTabs(Gtk.Box):
         self.clear.set_sensitive(not terminal.running)
 
     def update_language(self):
+        self.handle.set_tooltip_text(tr("Перетащите для изменения ширины. Двойной щелчок — сброс."))
         self.hide_button.set_tooltip_text(tr("Скрыть терминал (Ctrl+`)"))
         self.clear.set_tooltip_text(tr("Очистить терминал"))
-        self.plus.set_tooltip_text(tr("Новая вкладка"))
+        self.plus.set_tooltip_text(tr("Новая вкладка. Правый щелчок — выбрать оболочку."))
         for page in self.pages():
             page.get_child().update_language()
         if self.current:
@@ -359,10 +435,11 @@ class TerminalTabs(Gtk.Box):
 class Terminal(Gtk.Box):
     """A tab owns its transcript, input history, draft and stop button."""
 
-    def __init__(self, tabs, workspace, tab):
+    def __init__(self, tabs, workspace, tab, shell_name):
         super().__init__()
         self.tabs = tabs
         self.tab = tab
+        self.shell_name = shell_name
         self.page = None
         self.workspace = workspace
         self.cancel = None
@@ -397,9 +474,11 @@ class Terminal(Gtk.Box):
         body.append(controls)
 
     def update_language(self):
-        self.page.set_title(f"{tr('Агент')} #{self.tab.id}" if self.tab else self.workspace.name)
-        self.page.set_tooltip(GLib.markup_escape_text(str(self.workspace.host_root)))
-        self.entry.set_tooltip_text(tr(shell.ENVIRONMENT) + "\n" + str(self.workspace.host_root))
+        title = f"{tr('Агент')} #{self.tab.id}" if self.tab else f"{self.shell_name} · {self.workspace.name}"
+        self.page.set_title(title)
+        details = tr("{} · система").format(self.shell_name) + "\n" + str(self.workspace.host_root)
+        self.page.set_tooltip(GLib.markup_escape_text(details))
+        self.entry.set_tooltip_text(details)
         self.action.set_tooltip_text(tr("Остановить") if self.running else tr("Выполнить"))
 
     def use_workspace(self, workspace, *, automatic=False):
@@ -532,7 +611,7 @@ class Terminal(Gtk.Box):
         def worker():
             try:
                 result = shell.run(self.workspace, command, token,
-                                   lambda text: GLib.idle_add(display, text))
+                                   lambda text: GLib.idle_add(display, text), shell_name=self.shell_name)
                 text = shell.transcript(result)
             except (ValueError, OSError) as exc:
                 text = tr(str(exc))
@@ -689,6 +768,26 @@ def preferences(window):
     dialog.connect("closed", lambda _: window.set_accent(settings["accent"]))
     dialog.connect("closed", lambda _: window.set_ui_scale(settings["ui_scale"]))
     body.append(look)
+    terminal = Adw.PreferencesGroup(title=tr("Терминал"),
+                                    description=tr("Для новых вкладок. Агент всегда использует Bash."))
+    default_shell = Adw.ComboRow(title=tr("Оболочка по умолчанию"), use_subtitle=True,
+                                model=Gtk.StringList.new([settings["default_shell"]]), sensitive=False)
+    terminal.add(default_shell)
+    body.append(terminal)
+
+    def shells_ready(names):
+        if not names:
+            terminal.set_description(tr("Оболочки не найдены"))
+            return
+        current = settings["default_shell"]
+        if current not in names:
+            names.append(current)
+            terminal.set_description(tr("Оболочка {} недоступна. Выберите другую.").format(current))
+        default_shell.set_model(Gtk.StringList.new(names))
+        default_shell.set_selected(names.index(current))
+        default_shell.set_sensitive(True)
+
+    load_shells(shells_ready)
     reasoning = Adw.PreferencesGroup(title=tr("Рассуждения"))
     show = Adw.SwitchRow(title=tr("Показывать рассуждения"), active=settings["show_thinking"])
     reasoning.add(show)
@@ -727,6 +826,7 @@ def preferences(window):
             window.reasoning_states.clear()
         window.store.preferences(theme=theme.get_selected(), accent=window.accent, language=code,
                                  ui_scale=UI_SCALES[scale.get_selected()],
+                                 default_shell=default_shell.get_selected_item().get_string(),
                                  show_thinking=show.get_active(), expand_thinking=expanded,
                                  system=buf.get_text(*buf.get_bounds(), False),
                                  temperature=round(temp.get_value(), 2), context=sizes[context.get_selected()])

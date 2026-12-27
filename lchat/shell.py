@@ -1,4 +1,4 @@
-"""One non-interactive Bash process group per explicitly requested command."""
+"""One non-interactive shell process group per explicitly requested command."""
 
 import atexit
 import os
@@ -16,11 +16,37 @@ TIMEOUT = 120
 OUTPUT_LIMIT = 64 * 1024
 FLATPAK = os.path.exists("/.flatpak-info")
 ENVIRONMENT = "Bash · система"
+SHELLS = {
+    "Bash": ("/usr/bin/bash", "--noprofile", "--norc", "-c"),
+    "Zsh": ("/usr/bin/zsh", "-f", "-c"),
+    "fish": ("/usr/bin/fish", "--no-config", "-c"),
+    "sh": ("/bin/sh", "-c"),
+    "dash": ("/usr/bin/dash", "-c"),
+}
 
 
 def _launcher_env():
     return {key: os.environ[key] for key in ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "LANG")
             if key in os.environ}
+
+
+def available_shells():
+    """Check executables on the machine that actually runs the commands."""
+    paths = {name: args[0] for name, args in SHELLS.items()}
+    if not FLATPAK:
+        return [name for name, path in paths.items() if os.path.isfile(path) and os.access(path, os.X_OK)]
+
+    # Probe fixed system paths in one call, without executing the candidates.
+    args = ["/usr/bin/flatpak-spawn", "--host", "--watch-bus", "--clear-env", "--directory=/",
+            *SHELLS["Bash"], 'for p; do if [[ -f $p && -x $p ]]; then echo "$p"; fi; done',
+            "lchat", *paths.values()]
+    try:
+        result = subprocess.run(args, env=_launcher_env(), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    found = result.stdout.splitlines()
+    return [name for name, path in paths.items() if os.fsencode(path) in found]
 
 
 def open_host_root():
@@ -65,7 +91,7 @@ def host_path(root, fd):
 
 
 def _command_env(system_path):
-    # Keep application tokens, BASH_ENV and exported functions out of both shells.
+    # Keep application tokens, BASH_ENV and exported functions out of child processes.
     env = {key: os.environ[key] for key in ("HOME", "USER", "LOGNAME", "LANG")
            if key in os.environ}
     env.update(TERM="dumb", NO_COLOR="1")
@@ -89,13 +115,15 @@ def _command_env(system_path):
     return env
 
 
-def _launch(workspace, fd, command, system_path):
+def _launch(workspace, fd, command, system_path, shell_name):
     env = _command_env(system_path)
-    bash = ["/usr/bin/bash", "--noprofile", "--norc", "-c"]
+    if shell_name not in SHELLS or (system_path and shell_name != "Bash"):
+        raise ValueError("Недопустимая оболочка.")
+    interpreter = SHELLS[shell_name]
     options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                    stderr=subprocess.STDOUT, start_new_session=True)
     if not FLATPAK:
-        return subprocess.Popen([*bash, command], cwd=f"/proc/self/fd/{fd}", env=env, **options)
+        return subprocess.Popen([*interpreter, command], cwd=f"/proc/self/fd/{fd}", env=env, **options)
 
     root = host_path(workspace.root, fd)
     if root != workspace.host_root:
@@ -107,10 +135,10 @@ def _launch(workspace, fd, command, system_path):
     if root == workspace.root:
         # Use a fixed descriptor through the launcher; close it before user code.
         options["stdin"] = fd
-        args.extend([*bash, '[[ . -ef /proc/self/fd/0 ]] || '
+        args.extend([*SHELLS["Bash"], '[[ . -ef /proc/self/fd/0 ]] || '
                      '{ echo "Workspace does not match the host directory" >&2; exit 125; }\n'
                      'exec "$@" </dev/null', "lchat"])
-    return subprocess.Popen([*args, *bash, command], env=_launcher_env(), **options)
+    return subprocess.Popen([*args, *interpreter, command], env=_launcher_env(), **options)
 
 
 def validate(command):
@@ -148,12 +176,12 @@ def transcript(result):
 
 
 def run(workspace, command, cancelled, progress=None, timeout=TIMEOUT, *, system_path=False,
-        interrupt=None):
+        interrupt=None, shell_name="Bash"):
     validate(command)
     if cancelled.is_set():
         return None
     with workspace.directory(()) as fd:
-        process = _launch(workspace, fd, command, system_path)
+        process = _launch(workspace, fd, command, system_path, shell_name)
 
     def signal_group(signum=signal.SIGKILL):
         if process.returncode is None:

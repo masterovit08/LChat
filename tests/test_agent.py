@@ -199,6 +199,21 @@ class TestAgent(unittest.TestCase):
         with self.assertRaises(ValueError):
             shell.run(self.workspace, cmd, threading.Event())
 
+    def test_manual_shells(self):
+        names = shell.available_shells()
+        self.assertIn("Bash", names)
+        self.assertIn("sh", names)
+        cancelled = threading.Event()
+        for name in names:
+            with self.subTest(shell=name):
+                result = shell.run(self.workspace, "pwd; echo 'a $b'; exit 7", cancelled, shell_name=name)
+                self.assertEqual(result["output"], f"{self.workspace.host_root}\na $b\n")
+                self.assertEqual(result["exit_code"], 7)
+        with self.assertRaises(ValueError):
+            shell.run(self.workspace, "pwd", cancelled, shell_name="/bin/sh")
+        with self.assertRaises(ValueError):
+            shell.run(self.workspace, "pwd", cancelled, system_path=True, shell_name="sh")
+
     def test_workspace_interpreter_with_absolute_shebang(self):
         bin_dir = self.root / ".venv/bin"
         bin_dir.mkdir(parents=True)

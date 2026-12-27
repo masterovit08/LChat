@@ -247,6 +247,83 @@ class TestTransport(unittest.TestCase):
         self.assertEqual(composer.value(), "line\n" * 25)
 
     @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    def test_terminal_shell_picker(self):
+        from lchat import agent, dialogs
+        from lchat.ui import Adw, Gtk
+
+        window, directory, wait_until = self.open_window()
+        window.open_terminal(agent.Workspace(directory.name))
+        tabs, first = window.terminals, window.terminal
+        first.entry.set_text("draft")
+        self.assertEqual(first.shell_name, "Bash")
+        wait_until(tabs.plus.get_mapped)
+        picker = tabs.plus.get_ancestor(Gtk.PopoverBin)
+        self.assertTrue(picker.get_handle_input())
+        picker.popup()
+        menu = picker.get_popover()
+
+        def find_sh():
+            return next((w.get_ancestor(Gtk.Button) for w in widgets(menu)
+                         if isinstance(w, Gtk.Label) and w.get_text() == "sh"), None)
+
+        wait_until(find_sh)
+        find_sh().emit("clicked")
+        manual = window.terminal
+        self.assertEqual(manual.shell_name, "sh")
+        self.assertIs(manual.workspace, first.workspace)
+        self.assertEqual(window.store.settings["default_shell"], "Bash")
+        manual.entry.set_text("echo $0")
+        manual.entry.emit("activate")
+        wait_until(lambda: not manual.running)
+        self.assertIn("\n/bin/sh", manual.output.get_text())
+
+        dialogs.preferences(window)
+        dialog = window.get_visible_dialog()
+        shells = next(w for w in widgets(dialog) if isinstance(w, Adw.ComboRow)
+                      and w.get_title() == "Оболочка по умолчанию")
+        wait_until(shells.get_sensitive)
+        model = shells.get_model()
+        shells.set_selected(next(i for i in range(model.get_n_items()) if model.get_string(i) == "sh"))
+        save = next(w for w in widgets(dialog) if isinstance(w, Gtk.Button) and w.get_label() == "Применить")
+        save.emit("clicked")
+        wait_until(lambda: not window.get_visible_dialog())
+        tabs.view.set_selected_page(first.page)
+        tabs.plus.emit("clicked")
+        self.assertEqual(window.terminal.shell_name, "sh")
+        self.assertEqual(first.shell_name, "Bash")
+        self.assertEqual(first.entry.get_text(), "draft")
+        store = Store(directory.name)
+        self.addCleanup(store.db.close)
+        self.assertEqual(store.settings["default_shell"], "sh")
+
+    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    def test_terminal_resize(self):
+        from lchat import agent
+
+        window, directory, wait_until = self.open_window()
+        window.set_default_size(1600, 800)
+        window.open_terminal(agent.Workspace(directory.name))
+        tabs = window.terminals
+        wait_until(lambda: window.get_width() > 1500 and window.split.get_width() + tabs.get_width() == window.pane.get_width())
+        initial = tabs.get_width()
+        bounds = tabs.handle.compute_bounds(window)[1]
+        tabs.drag.emit("drag-begin", bounds.get_x() + 4, 200)
+        tabs.drag.emit("drag-update", -180, 0)
+        tabs.drag.emit("drag-end", -180, 0)
+        wait_until(lambda: tabs.get_width() > initial + 175 and window.split.get_collapsed())
+        store = Store(directory.name)
+        self.addCleanup(store.db.close)
+        self.assertEqual(store.settings["terminal_width"], window.pane.get_max_sidebar_width())
+        window.set_default_size(1050, 800)
+        wait_until(lambda: window.get_width() < 1050 and tabs.get_width() < initial)
+        self.assertGreaterEqual(window.split.get_width(), window.split.props.width_request)
+        window.set_default_size(1600, 800)
+        wait_until(lambda: tabs.get_width() > initial + 175)
+        tabs.reset_width(None, 2, 0, 0)
+        wait_until(lambda: tabs.get_width() == initial and window.split.get_show_sidebar())
+        self.assertIsNone(window.store.settings["terminal_width"])
+
+    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
     def test_sidebar_with_terminal(self):
         from lchat import agent
 
@@ -743,6 +820,7 @@ class TestTransport(unittest.TestCase):
             return json.dumps({"message": {"tool_calls": [{"function": tool}]}, "done": True}).encode() + b"\n"
 
         self.httpd.reply = terminal_reply
+        window.store.preferences(default_shell="sh")
         window.composer.insert("Прочитай через Bash")
         window.send()
         job = window.jobs[ident]
@@ -756,6 +834,7 @@ class TestTransport(unittest.TestCase):
         tab_id = job.pending.args["tab_id"]
         agent_terminal = next(p.get_child() for p in window.terminals.pages() if p.get_child().tab)
         self.assertEqual(agent_terminal.tab.id, tab_id)
+        self.assertEqual(agent_terminal.shell_name, "Bash")
         # Viewing another page during approval cannot change the approved target.
         window.toggle_terminal()
         window.terminals.view.set_selected_page(agent_terminal.page)
@@ -825,6 +904,7 @@ class TestTransport(unittest.TestCase):
         window.terminals.plus.emit("clicked")
         manual = window.terminal
         self.assertIsNone(manual.tab)
+        self.assertEqual(manual.shell_name, "sh")
         self.assertEqual(manual.commands, [])
         self.assertEqual(manual.output.get_text(), "")
         window.terminals.view.close_page(manual.page)
@@ -963,6 +1043,16 @@ class TestTransport(unittest.TestCase):
 
 
 class TestStore(unittest.TestCase):
+    def test_invalid_terminal_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(directory)
+            store.preferences(default_shell=["/tmp/shell"], terminal_width=-100)
+            store.db.close()
+            store = Store(directory)
+            self.addCleanup(store.db.close)
+            self.assertEqual(store.settings["default_shell"], "Bash")
+            self.assertIsNone(store.settings["terminal_width"])
+
     def test_invalid_ui_scale(self):
         with tempfile.TemporaryDirectory() as directory:
             store = Store(directory)

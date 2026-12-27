@@ -156,6 +156,7 @@ class Window(Adw.ApplicationWindow):
         limit = Adw.LengthUnit.SP.from_px(self.props.width_request, settings)
         self.split.set_min_sidebar_width(min(245, limit))
         self.pane.set_min_sidebar_width(min(320, limit))
+        self.terminal_limit()
 
     def update_language(self):
         """Rebuild translated controls without interrupting jobs or the terminal."""
@@ -334,21 +335,42 @@ class Window(Adw.ApplicationWindow):
     def setup_breakpoints(self):
         # Use the window width so the terminal's animation cannot trip a
         # breakpoint midway through the history animation.
-        def at_width(width, overlay_terminal=False):
-            bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(f"max-width: {width}sp"))
-            if overlay_terminal:
-                bp.add_setter(self.pane, "collapsed", True)
+        self.two_panes = Adw.Breakpoint()
+        self.set_terminal_width(self.store.settings["terminal_width"])
+        self.add_breakpoint(self.two_panes)
+        overlay = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 820sp or max-width: 780px"))
+        self.compact = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 760sp"))
+        for bp in (overlay, self.compact):
+            bp.add_setter(self.pane, "collapsed", True)
             self.add_breakpoint(bp)
-            return bp
-
-        history_width = 760
-        chat_fraction = 1 - self.pane.get_sidebar_width_fraction()
-        self.two_panes = at_width(round(history_width / chat_fraction))
-        # Leave space for both chat and history while the latter slides away.
-        at_width(820, overlay_terminal=True)
-        self.compact = at_width(history_width, overlay_terminal=True)
         self.connect("notify::current-breakpoint", self.sidebar_layout)
+        self.pane.connect("notify::collapsed", self.terminal_limit)
         self.pane.connect("notify::show-sidebar", self.terminal_visibility)
+
+    def terminal_limit(self, *_):
+        # Reserve the chat minimum and room for history during its slide.
+        minimum = 320 + round(Adw.LengthUnit.SP.to_px(180, self.get_settings()))
+        self.split.set_size_request(-1 if self.pane.get_collapsed() else minimum, -1)
+
+    def resize_terminal(self, pixels):
+        limit = self.pane.get_width()
+        if not self.pane.get_collapsed():
+            limit = min(limit * .7, limit - self.split.props.width_request)
+        width = Adw.LengthUnit.SP.from_px(min(pixels, limit), self.get_settings())
+        width = max(320, round(width))
+        self.set_terminal_width(width)
+        return width
+
+    def set_terminal_width(self, width):
+        # A custom width stays fixed in sp until the chat needs more space.
+        # The overlay also uses this maximum, ignoring the preferred fraction.
+        fraction = .4 if width is None else .7
+        maximum = 640 if width is None else width
+        self.pane.set_sidebar_width_fraction(fraction)
+        self.pane.set_max_sidebar_width(maximum)
+        # History can dock when at least 760sp remains beside the terminal.
+        threshold = min(760 + maximum, round(760 / (1 - fraction)))
+        self.two_panes.set_condition(Adw.BreakpointCondition.parse(f"max-width: {threshold}sp"))
 
     def sidebar_layout(self, *_):
         bp = self.get_current_breakpoint()

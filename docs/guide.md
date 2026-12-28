@@ -6,7 +6,7 @@
 
 ## Switch the interface to English
 
-Lantern starts in Russian. Press `Ctrl+,` to open [Settings](palette.png). In the **first row**, select **English**, then click **Применить** at the top right.
+Lantern starts in Russian. Press `Ctrl+,` to open [Settings](screenshots/settings.png). In the **first row**, select **English**, then click **Применить** at the top right.
 
 You can switch between English and Russian at any time under **Settings → Appearance → Interface language**. The change takes effect immediately when you click **Apply** and is saved for future sessions. It leaves your messages, drafts, attachments and system prompt unchanged.
 
@@ -31,31 +31,31 @@ Lantern supports HTTP, HTTPS and reverse proxy paths. It does not support passwo
 - **Attachments:** Add up to four files per message. Each file can be UTF-8 text up to 256 KiB or a PNG, JPEG or WebP image up to 8 MiB. Images require a vision model.
 - **History:** Search by title or right-click a chat to rename, export or delete it without switching conversations. Markdown exports include attachment names and omit file contents.
 - **Appearance:** Choose a light, dark or system theme and one of nine accent colors, or use the system accent. Preview colors live, then click **Apply** to save. Closing Settings discards unapplied changes.
-- **Interface scale:** In [Settings → Appearance](palette.png), preview sizes from 90% to 150% and click **Apply** to save. Lantern starts at 110% of your desktop text scale. Choose 100% to match the desktop. Messages and the composer widen together as you expand the window, and taller windows show more lines of your draft before it scrolls.
+- **Interface scale:** In [Settings → Appearance](screenshots/settings.png), preview sizes from 90% to 150% and click **Apply** to save. Lantern starts at 110% of your desktop text scale. Choose 100% to match the desktop. Messages and the composer widen together as you expand the window, and taller windows show more lines of your draft before it scrolls.
 - **Generation:** Temperature, context size and the system prompt apply to future requests across all chats.
 
 ### Thinking and reasoning
 
 Click **Thinking** beside **Agent** in the message composer to enable or disable reasoning in ordinary chats and agent sessions. In narrow windows, look for the light bulb. No workspace or tool access is required. Lantern uses Ollama's default until you change the switch, then remembers your choice for each model on each server. Some models can only reduce reasoning to their lowest level.
 
-Under [Settings → Reasoning](palette.png), choose whether to show reasoning in chats and whether blocks start **Expanded** (the default) or **Collapsed**. Reasoning supports the same Markdown and highlighted code blocks as replies. Hiding reasoning leaves generation unchanged. The text stays in local history, so you can show it again later.
+Under [Settings → Reasoning](screenshots/settings.png), choose whether to show reasoning in chats and whether blocks start **Expanded** (the default) or **Collapsed**. Reasoning supports the same Markdown and highlighted code blocks as replies. Hiding reasoning leaves generation unchanged. The text stays in local history, so you can show it again later.
 
 ### Context usage
 
-The [context meter](context.png) below the composer controls shows the latest token counts reported by Ollama for the current chat, model and workspace. Hover over it to see the input and output separately. Each agent round replaces the previous reading. Typing a draft leaves the reading unchanged.
+The [context meter](screenshots/thinking.png) below the composer controls shows the latest token counts reported by Ollama for the current chat, model and workspace. Hover over it to see the input and output separately. Each agent round replaces the previous reading. Typing a draft leaves the reading unchanged.
 
 Lantern adds `prompt_eval_count` and `eval_count` from the same request. The bar uses the loaded model's `context_length` from `/api/ps` or the explicit context size sent with the request. If the limit is unknown, only the token count appears. The meter stays hidden until Ollama reports both counts.
 
 ## Agent mode
 
 1. Choose a model that supports tools. The **Agent** button beside the paperclip becomes available when Ollama reports the `tools` capability through `/api/tags` or `/api/show`.
-2. Open **Agent → Choose folder…** and select a workspace. You can reopen the [tools menu](tools.png) and adjust permissions while Lantern checks access. Sending becomes available when the check finishes. Listing, reading, creating and editing are enabled by default. File deletion and Bash commands require separate opt-in.
+2. Open **Agent → Choose folder…** and select a workspace. You can reopen the [tools menu](screenshots/tools.png) and adjust permissions while Lantern checks access. Sending becomes available when the check finishes. Listing, reading, creating and editing are enabled by default. File deletion and Bash commands require separate opt-in.
 3. Try a request such as “Read `notes.txt` and save a short summary in `summary.md`.”
-4. Review the [proposed action](agent.png) and click **Allow** or **Deny**. The model receives the result and may request another action. Press `Esc` to stop the request. Completed changes remain on disk.
+4. Review the [proposed action](screenshots/file-approval.png) and click **Allow** or **Deny**. The model receives the result and may request another action. Press `Esc` to stop the request. Completed changes remain on disk.
 
 ### Following an agent session
 
-The [session](agent-session.png) shows short updates, collapsible reasoning, tool actions and questions in the order they happen. Tool names and results use the same text size as chat messages. The model decides when to share a plan, report a finding or ask a question. Models that send tool calls without accompanying text can use `report_progress` for a short update.
+The [session](screenshots/agent-question.png) shows short updates, collapsible reasoning, tool actions and questions in the order they happen. Tool names and results use the same text size as chat messages. The model decides when to share a plan, report a finding or ask a question. Models that send tool calls without accompanying text can use `report_progress` for a short update.
 
 When the agent calls `ask_user`, it pauses. Choose a suggested answer, type your own in the question card and press `Enter`, or click **Skip**. The agent resumes in the same session. Answering a question never grants permission to run a command or change a file. Questions still wait for you when approvals are set to **Never**.
 
@@ -92,7 +92,7 @@ In folder mode, the approval card shows the workspace name and relative path, su
 - Hidden files follow the same tool permissions and approval policy as other files. **Reading `.env` can send secrets to the model.** Keep **Every action** enabled to review each read. Listing a directory shares names only.
 - File tools work with UTF-8 text files up to 64 KiB. They reject `..` path components and symbolic links in both modes. Folder mode also rejects absolute paths.
 - **Create files** never overwrites an existing file. **Delete files** permanently removes one file per call.
-- A single `edit_file` call can propose [several edits to one file](edits.png). The preview marks removals with `−` and additions with `+`. For repeated text, the agent can select a particular occurrence or replace every match. Lantern checks each edit against the original text. If a match is missing, ambiguous or overlaps another edit, the file stays unchanged and the agent receives the failing edit number.
+- A single `edit_file` call can propose [several edits to one file](screenshots/edit-preview.png). The preview marks removals with `−` and additions with `+`. For repeated text, the agent can select a particular occurrence or replace every match. Lantern checks each edit against the original text. If a match is missing, ambiguous or overlaps another edit, the file stays unchanged and the agent receives the failing edit number.
 
 The model receives file contents on reads, names on directory listings, and operation results on writes. Lantern does not automatically replay raw tool results in later requests. Saved chats include operation names, file paths (absolute in **All storage**), tab numbers, statuses and model replies, which may quote file data.
 
@@ -114,7 +114,7 @@ Manual and agent commands can run `rustc`, `cargo` and other tools installed in 
 
 ### Manual tabs
 
-Click the terminal icon beside **Thinking** or press `` Ctrl+` `` to open the [terminal panel](terminal.png). It appears on the right, or over the chat in narrow windows. Drag the left edge to resize it. Lantern remembers the width. Double-click the edge to restore automatic sizing.
+Click the terminal icon beside **Thinking** or press `` Ctrl+` `` to open the [terminal panel](screenshots/shells.png). It appears on the right, or over the chat in narrow windows. Drag the left edge to resize it. Lantern remembers the width. Double-click the edge to restore automatic sizing.
 
 Click **+** for another tab in the current folder. Right-click **+** to choose a shell for just that tab. Lantern lists Bash, Zsh, fish, sh and dash when installed in their standard system locations. Change **Settings → Terminal → Default shell** to use a different shell for new manual tabs. Existing tabs keep their shell, and agent tabs always use Bash.
 
@@ -128,7 +128,7 @@ Click inside a tab, type a command and press `Enter`. Use `↑` and `↓` to bro
 
 ### Agent tabs
 
-Try “Watch the logs for changes. In another tab, count the lines in each log. Then return to the watcher and press Ctrl+C.” Review the [command, host path and tab number](command.png) and click **Run** if prompted. The [terminal opens automatically](agent-terminal.png) when a command starts. If the panel is already visible, you stay on the tab you're viewing. You can switch tabs even while approval is pending without redirecting the command.
+Try “Use Bash to compare observing times in `log.csv`.” Review the [command, host path and tab number](screenshots/bash-approval.png) and click **Run** if prompted. The [terminal opens automatically](screenshots/agent-terminal.png) when a command starts. If the panel is already visible, you stay on the tab you're viewing. You can switch tabs even while approval is pending without redirecting the command.
 
 - The agent gets a `tab_id` by calling `terminal_tab` with `action: "new"` to create an empty tab or `action: "list"` to find an available one.
 - Every `run_command` must specify a `tab_id`. A missing, closed or busy target prevents execution. After one second the model gets the output so far and `running: true` if the command is still running. The agent can use a different ID for concurrent work.

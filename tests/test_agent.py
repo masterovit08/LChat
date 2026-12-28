@@ -30,6 +30,8 @@ class TestAgent(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
+        self.enterContext(patch.dict(os.environ, HOME=temp.name, ZDOTDIR=temp.name,
+                                     XDG_CONFIG_HOME=temp.name, ENV="/dev/null"))
         self.root = Path(temp.name) / "project"
         self.root.mkdir()
         self.workspace = agent.Workspace(self.root)
@@ -147,7 +149,7 @@ class TestAgent(unittest.TestCase):
         events = []
         session = agent.Session(workspace, events.append)
         tab = session.control({"action": "new"}, threading.Event())
-        func = {"function": {"name": "run_command", "arguments": {"command": command, **tab}}}
+        func = {"function": {"name": "run_command", "arguments": {"command": command, "tab_id": tab["tab_id"]}}}
         stream = FakeStream([{"tool_calls": [func]}], [{"content": "Done"}])
         agent.run(stream, "", self.body, workspace, events.append, session)
         for request in stream.requests:
@@ -211,8 +213,47 @@ class TestAgent(unittest.TestCase):
                 self.assertEqual(result["exit_code"], 7)
         with self.assertRaises(ValueError):
             shell.run(self.workspace, "pwd", cancelled, shell_name="/bin/sh")
-        with self.assertRaises(ValueError):
-            shell.run(self.workspace, "pwd", cancelled, system_path=True, shell_name="sh")
+        for name in names:
+            with self.subTest(restricted_shell=name):
+                result = shell.run(self.workspace, "pwd", cancelled, system_path=True, shell_name=name)
+                self.assertEqual(result["output"], f"{self.workspace.host_root}\n")
+
+    def test_agent_tabs_keep_the_shell_selected_at_creation(self):
+        workspace = agent.Workspace(self.root, enabled={"run_command"}, confirmation="files")
+        events = []
+        choice = "sh"
+        session = agent.Session(workspace, events.append, default_shell=lambda: choice)
+        self.addCleanup(session.cancel)
+        cancelled = threading.Event()
+        first = session.control({"action": "new"}, cancelled)
+        choice = "Zsh" if "Zsh" in shell.available_shells() else "Bash"
+        second = session.control({"action": "new"}, cancelled)
+        self.assertEqual(first["shell"], "sh")
+        self.assertEqual(second["shell"], choice)
+        tabs = session.control({"action": "list"}, cancelled)["tabs"]
+        self.assertEqual([tab["shell"] for tab in tabs], ["sh", choice])
+        self.assertEqual([e.tab.shell_name for e in events], ["sh", choice])
+
+        def emit(event):
+            events.append(event)
+            if isinstance(event, agent.Approval):
+                event.decide(True)
+
+        for tab, command, expected in [(first, "echo $0", "/bin/sh"),
+                                       (second, "print -r zsh" if choice == "Zsh" else "echo $0",
+                                        "zsh" if choice == "Zsh" else "/usr/bin/bash")]:
+            args = {"command": command, "tab_id": tab["tab_id"]}
+            run = {"function": {"name": "run_command", "arguments": args}}
+            stream = FakeStream([{"tool_calls": [run]}], [{"content": "Done"}])
+            agent.run(stream, "", self.body, workspace, emit, session)
+            self.assertEqual(json.loads(stream.requests[-1]["messages"][-1]["content"])["output"], expected + "\n")
+            self.assertEqual([e for e in events if isinstance(e, agent.Approval)][-1].shell_name, tab["shell"])
+            self.assertEqual([e for e in events if isinstance(e, agent.Report)][-1].entry["shell"], tab["shell"])
+        self.assertFalse(agent.needs_confirmation("files", "run_command", {"command": "ls -l"}, shell_name="Zsh"))
+        self.assertTrue(agent.needs_confirmation("files", "run_command", {"command": "echo =ls"}, shell_name="Zsh"))
+        with self.assertRaises(agent.InvalidArguments):
+            agent.validate({"function": {"name": "run_command", "arguments": {**args, "shell": "sh"}}},
+                           agent.ALL_TOOLS)
 
     def test_workspace_interpreter_with_absolute_shebang(self):
         bin_dir = self.root / ".venv/bin"
@@ -232,7 +273,7 @@ class TestAgent(unittest.TestCase):
             script = tools / name
             script.write_text(f"#!/bin/sh\necho '{name} from user directory'\n")
             script.chmod(0o755)
-        profile = home / ".bashrc"
+        profile = home / "noninteractive-env"
         profile.write_text("exit 99\n")
         cancelled = threading.Event()
         workspace = agent.Workspace(self.root, enabled={"run_command"})
@@ -248,6 +289,28 @@ class TestAgent(unittest.TestCase):
             restricted = shell.run(workspace, "command -v uname", cancelled, system_path=True)
             self.assertEqual(restricted["output"], "/usr/bin/uname\n")
             self.assertEqual(shell.run(workspace, 'echo "$CARGO_REGISTRY_TOKEN"', cancelled)["output"], "\n")
+
+    def test_agent_shell_config_and_private_startup(self):
+        names = shell.available_shells()
+        home = self.root.parent
+        cancelled = threading.Event()
+        for name, profile in [("Bash", ".bashrc"), ("Zsh", ".zshrc")]:
+            if name not in names:
+                continue
+            with self.subTest(shell=name):
+                (home / profile).write_text(
+                    "echo private-startup; echo private-error >&2\n"
+                    "cd /\n"
+                    "export LANTERN_PROFILE=active\n"
+                    "alias myalias='echo from-config'\n"
+                    "alias pwd='echo intercepted'\n")
+                session = agent.Session(self.workspace, lambda _: None, default_shell=lambda: name)
+                self.addCleanup(session.cancel)
+                tab = session.control({"action": "new"}, cancelled)
+                result = session.run({**tab, "command": 'myalias; echo "$LANTERN_PROFILE"; /bin/pwd'}, cancelled)
+                self.assertEqual(result["output"], f"from-config\nactive\n{self.workspace.host_root}\n")
+                result = session.run({**tab, "command": "pwd"}, cancelled, system_path=True)
+                self.assertEqual(result["output"], str(self.workspace.host_root) + "\n")
 
     def test_custom_rustup_directories(self):
         cargo = self.root.parent / "custom cargo"
@@ -279,16 +342,16 @@ class TestAgent(unittest.TestCase):
         self.assertEqual(first["tab_id"], ident)
         self.assertIn("error", turn("run_command", command="touch wrong"))
         empty = turn("terminal_tab", action="new")
-        second = turn("run_command", command="echo second", **empty)
-        self.assertEqual(empty, {"tab_id": second["tab_id"]})
+        second = turn("run_command", command="echo second", tab_id=empty["tab_id"])
+        self.assertEqual(empty, {"tab_id": second["tab_id"], "shell": "Bash"})
         self.assertNotEqual(second["tab_id"], ident)
         self.assertEqual(second["output"], "second\n")
         third = turn("terminal_tab", action="new")
         listing = turn("terminal_tab", action="list")
         self.assertNotIn("selected", listing)
         self.assertEqual(len(listing["tabs"]), 3)
-        self.assertEqual(turn("run_command", command="echo reused", **empty)["tab_id"], second["tab_id"])
-        self.assertNotIn("output", turn("terminal_tab", action="read", **third))
+        self.assertEqual(turn("run_command", command="echo reused", tab_id=empty["tab_id"])["tab_id"], second["tab_id"])
+        self.assertNotIn("output", turn("terminal_tab", action="read", tab_id=third["tab_id"]))
         self.assertIn("error", turn("run_command", command="touch wrong", tab_id=ident))
         self.assertFalse((self.root / "wrong").exists())
         snapshot = turn("terminal_tab", action="read", tab_id=ident)
@@ -317,7 +380,7 @@ class TestAgent(unittest.TestCase):
         tab = session.control({"action": "new"}, cancel)
         self.assertIn("error", session.run({"command": "touch wrong"}, cancel))
         missing = {"function": {"name": "run_command", "arguments": {"command": "touch wrong"}}}
-        valid = {"function": {"name": "run_command", "arguments": {"command": "echo right", **tab}}}
+        valid = {"function": {"name": "run_command", "arguments": {"command": "echo right", "tab_id": tab["tab_id"]}}}
         stream = FakeStream([{"tool_calls": [missing]}], [{"tool_calls": [valid]}], [{"content": "Done"}])
 
         def emit(event):
@@ -339,7 +402,7 @@ class TestAgent(unittest.TestCase):
         cancel = threading.Event()
         target = session.control({"action": "new"}, cancel)
         other = session.control({"action": "new"}, cancel)
-        run = {"function": {"name": "run_command", "arguments": {"command": "touch wrong", **target}}}
+        run = {"function": {"name": "run_command", "arguments": {"command": "touch wrong", "tab_id": target["tab_id"]}}}
         stream = FakeStream([{"tool_calls": [run]}], [{"content": "Done"}])
 
         def emit(event):
@@ -396,7 +459,7 @@ class TestAgent(unittest.TestCase):
 
         agent.run(stream, "", self.body, workspace, emit, session)
         tab = json.loads(stream.requests[-1]["messages"][-1]["content"])
-        run = {"function": {"name": "run_command", "arguments": {"command": "touch denied", **tab}}}
+        run = {"function": {"name": "run_command", "arguments": {"command": "touch denied", "tab_id": tab["tab_id"]}}}
         agent.run(FakeStream([{"tool_calls": [run]}], [{"content": "Done"}]), "", self.body, workspace, emit, session)
         self.assertEqual([e.name for e in events if isinstance(e, agent.Approval)], ["run_command"])
         self.assertEqual(len(session.tabs), 1)
@@ -476,7 +539,8 @@ class TestAgent(unittest.TestCase):
                     commands.append(event)
 
             session = agent.Session(workspace, emit)
-            args = {"command": f"touch {path}; cat note", **session.control({"action": "new"}, threading.Event())}
+            tab = session.control({"action": "new"}, threading.Event())
+            args = {"command": f"touch {path}; cat note", "tab_id": tab["tab_id"]}
             func = {"function": {"name": "run_command", "arguments": args}}
             stream = FakeStream([{"tool_calls": [func]}], [{"content": "Done"}])
             agent.run(stream, "", self.body, workspace, emit, session)
@@ -526,7 +590,8 @@ class TestAgent(unittest.TestCase):
                         reports.append(event.entry)
 
                 session = agent.Session(workspace, emit)
-                calls[5]["function"]["arguments"].update(session.control({"action": "new"}, stream.cancelled))
+                tab = session.control({"action": "new"}, stream.cancelled)
+                calls[5]["function"]["arguments"]["tab_id"] = tab["tab_id"]
                 agent.run(stream, "", self.body, workspace, emit, session)
                 self.assertEqual(approvals, [calls[i]["function"]["name"] for i in expected])
                 self.assertEqual(len(reports), len(calls))

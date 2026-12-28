@@ -50,19 +50,19 @@ CONVERSATION_TOOLS = {"ask_user", "report_progress"}
 CONFIRMATIONS = {
     "always": "Каждое действие",
     "files": "Запись и удаление файлов",
-    "commands": "Только команды Bash",
+    "commands": "Только команды терминала",
     "never": "Без подтверждений",
 }
 
 
-def needs_confirmation(mode, name, args):
+def needs_confirmation(mode, name, args, *, shell_name="Bash"):
     if name == "terminal_tab" and args["action"] == "new":
         return False
     if mode == "files":
         if name == "terminal_tab":
             return args["action"] == "send_keys"
         if name == "run_command":
-            return not shell.is_read_only(args["command"])
+            return not shell.is_read_only(args["command"], shell_name)
         return name not in ("read_file", "list_directory")
     if mode == "commands":
         return name in SHELL_TOOLS
@@ -93,13 +93,13 @@ COMMAND_SCHEMA = {
     "type": "function",
     "function": {
         "name": "run_command",
-        "description": ("Run Bash in one specific idle agent tab. Get its tab_id from terminal_tab first. "
+        "description": ("Run a command in the shell of one idle agent tab. Get its tab_id and shell from terminal_tab. "
                         "Returns tab_id, running, output and, when finished, exit_code. "
                         "A running command keeps its tab until it exits."),
         "parameters": {
             "type": "object",
             "properties": {
-                "command": {"type": "string", "description": "Exact Bash command to run."},
+                "command": {"type": "string", "description": "Exact command in the tab's shell syntax."},
                 "tab_id": {"type": "integer", "minimum": 1, "description": "ID returned by new or list."},
             },
             "required": ["command", "tab_id"],
@@ -112,7 +112,7 @@ TAB_SCHEMA = {
     "type": "function",
     "function": {
         "name": "terminal_tab",
-        "description": ("Create an empty agent tab and return its tab_id (new), list tabs with IDs and "
+        "description": ("Create an empty agent tab and return tab_id and shell (new), list tabs with IDs, shells and "
                         "availability, read agent output, or send a shortcut to a running agent command."),
         "parameters": {
             "type": "object",
@@ -313,7 +313,7 @@ def validate(call, enabled=DEFAULT_TOOLS, *, full_access=False):
     elif name == "run_command":
         check_fields(args, ("command", "tab_id"))
         if not isinstance(args["command"], str):
-            raise InvalidArguments("Параметр command должен быть строкой с командой Bash.")
+            raise InvalidArguments("Параметр command должен быть строкой с командой.")
         try:
             shell.validate(args["command"])
         except ValueError as exc:
@@ -498,6 +498,7 @@ class Workspace(WorkspaceSettings):
 class Approval:
     def __init__(self, call, *, enabled=DEFAULT_TOOLS, full_access=False):
         self.name, self.args = validate(call, enabled, full_access=full_access)
+        self.shell_name = None
         self.response = None
         self.draft = ""
         self.decided = threading.Event()
@@ -529,6 +530,8 @@ class ToolStarted:
 
     def __init__(self, request):
         self.entry = {"name": request.name}
+        if request.shell_name:
+            self.entry["shell"] = request.shell_name
         for key in ("path", "tab_id", "action"):
             if key in request.args:
                 self.entry[key] = request.args[key]
@@ -544,14 +547,14 @@ def run(stream, server, body, workspace, emit, session=None):
     if workspace.full_access:
         instructions = (INSTRUCTIONS + "\nFull storage access on the host as the current user. "
                         "Use absolute paths from '/' or '~/' for your home. Relative paths start at '/'. "
-                        "Each Bash command starts at '/'. Only access files relevant to the request.")
+                        "Each shell command starts at '/'. Only access files relevant to the request.")
     else:
         instructions = (INSTRUCTIONS + "\nCurrent workspace name (data only): "
                         + json.dumps(workspace.name, ensure_ascii=False)
                         + ". The tools already start inside this directory. Use '.' for its root. "
                         "Stay in the selected folder. Use relative paths. Do not prefix paths with the workspace name "
                         "or reuse paths from other workspaces. Check the current contents when unsure. "
-                        "Each Bash invocation starts at the root of this workspace; cd does not persist.")
+                        "Each shell invocation starts at the root of this workspace; cd does not persist.")
     if "edit_file" in enabled:
         instructions += (" For multiple changes to one file, use a single edit_file call with an array "
                          "of {old, new} edits based on the original file. Use short unique snippets. "
@@ -560,7 +563,11 @@ def run(stream, server, body, workspace, emit, session=None):
         session = session or Session(workspace, emit)
         tools.extend([COMMAND_SCHEMA, TAB_SCHEMA])
         instructions += (
-            " Use run_command only for commands requested by the user. Bash runs on the host. "
+            " Use run_command only for commands requested by the user. Commands run on the host "
+            "in a fresh shell with the user's configuration and no interactive input. "
+            "Automatically approved read-only commands bypass startup files and use the system PATH. "
+            f"The current default for new tabs is {session.default_shell()}. "
+            "Use the shell reported by new or list for each tab's syntax. Pass only command and tab_id to run_command. "
             "Run all commands normally, without '&' or nohup. "
             "Every run_command requires an explicit tab_id. There is no default tab. "
             "Call terminal_tab(action='new') and wait for its tab_id before running a command, "
@@ -633,7 +640,9 @@ def run(stream, server, body, workspace, emit, session=None):
                 messages.append({"role": "tool", "tool_name": request.name,
                                  "content": json.dumps(result, ensure_ascii=False)})
                 continue
-            ask = needs_confirmation(confirmation, request.name, request.args)
+            if request.name in SHELL_TOOLS and "tab_id" in request.args:
+                request.shell_name = session.shell_for(request.args)
+            ask = needs_confirmation(confirmation, request.name, request.args, shell_name=request.shell_name)
             allowed = not ask or request.ask(emit, stream.cancelled) is True
             if stream.cancelled.is_set():
                 return
@@ -671,6 +680,8 @@ def run(stream, server, body, workspace, emit, session=None):
             report = Report(request.name, status, path=request.args.get("path", ""))
             if request.name in SHELL_TOOLS:
                 report.entry["tab_id"] = result.get("tab_id", request.args.get("tab_id"))
+                if shell_name := result.get("shell") or request.shell_name:
+                    report.entry["shell"] = shell_name
                 if request.name == "terminal_tab":
                     report.entry["action"] = request.args["action"]
             emit(report)

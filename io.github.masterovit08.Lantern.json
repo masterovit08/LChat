@@ -14,6 +14,22 @@
     ],
     "modules": [
         {
+            "name": "vte",
+            "buildsystem": "meson",
+            "config-opts": [
+                "-Dgtk3=false", "-Dgtk4=true", "-Dgir=true", "-Dvapi=false",
+                "-Dapp=false", "-Dglade=false", "-Dicu=false", "-D_systemd=false"
+            ],
+            "cleanup": ["/include", "/lib/pkgconfig", "/share/gir-1.0", "/etc/profile.d"],
+            "sources": [
+                {
+                    "type": "archive",
+                    "url": "https://download.gnome.org/sources/vte/0.84/vte-0.84.3.tar.xz",
+                    "sha256": "eb3cfccf16d394956ab3f339115aa20b0c736ffbd279daf980a660deb70f985d"
+                }
+            ]
+        },
+        {
             "name": "markdown",
             "buildsystem": "simple",
             "build-commands": [

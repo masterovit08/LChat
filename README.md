@@ -64,7 +64,7 @@ The first build downloads dependencies. Once built, Lantern can work offline wit
 |---|---|
 | [Chat](docs/screenshots/markdown.png) | Attach text files, share images with a vision model, copy code and export chats as Markdown. |
 | [Thinking](docs/screenshots/thinking.png) | Toggle reasoning per model and see the token counts Ollama reports. |
-| [Terminal](docs/screenshots/shells.png) | Press `` Ctrl+` `` to open the panel. Drag its edge to resize it or right-click **+** to pick a shell. |
+| [Terminal](docs/screenshots/shells.png) | Press `` Ctrl+` `` to open the panel. Manual and agent tabs load your shell configuration. Right-click **+** to choose a shell for a new tab. |
 | [Appearance](docs/screenshots/settings.png) | Choose a theme, accent color and interface scale from 90% to 150%. |
 
 ## Try agent mode
@@ -76,6 +76,6 @@ Choose a model that supports tools, then open **[Agent → Choose folder…](doc
 Review the [proposed file](docs/screenshots/file-approval.png) and choose **Allow** or **Deny**. The agent can [ask questions](docs/screenshots/agent-question.png) as it works. Press `Esc` to stop. Completed edits stay on disk.
 
 > [!IMPORTANT]
-> Lantern asks for approval by default. **Bash commands** and **Delete files** start disabled. Bash runs with your user permissions, even in Flatpak, and can access files outside the selected folder. The model can receive file contents and command output. [Review permissions](docs/guide.md#approvals).
+> Lantern asks for approval by default. **Terminal commands** and **Delete files** start disabled. Commands run with your user permissions, even in Flatpak, and can access files outside the selected folder. The model can receive file contents and command output. [Review permissions](docs/guide.md#approvals).
 
 [Keyboard shortcuts](docs/guide.md#keyboard-shortcuts) · [Privacy and migrating chats](docs/guide.md#privacy-and-storage) · [Connection settings](docs/guide.md#connect-to-ollama)

@@ -3,6 +3,7 @@ import os
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -18,6 +19,11 @@ def widgets(parent):
         yield child
         yield from widgets(child)
         child = child.get_next_sibling()
+
+
+def screen(terminal):
+    from lantern.interactive import Vte
+    return terminal.console.get_text_format(Vte.Format.TEXT).rstrip()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -145,6 +151,7 @@ class TestTransport(unittest.TestCase):
         self.assertEqual(len(events), 1)
 
     def open_window(self):
+        from lantern import shell
         from lantern.app import Application, Window
         from lantern.ui import Gio, GLib
 
@@ -173,6 +180,25 @@ class TestTransport(unittest.TestCase):
             self.app.register(None)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
+        # Never execute the developer's startup files or write test commands
+        # to their history, even when the shell is launched outside Flatpak.
+        launch = shell.interactive_launch
+
+        def test_launch(workspace, name):
+            cwd, argv, fds = launch(workspace, name)
+            index = argv.index("/usr/bin/bash")
+            argv[index:index] = ["/usr/bin/env", f"HOME={directory.name}", f"ZDOTDIR={directory.name}",
+                                 "HISTFILE=/dev/null", "ENV=/dev/null"]
+            return cwd, argv, fds
+
+        self.enterContext(patch.object(shell, "interactive_launch", test_launch))
+        command_env = shell._command_env
+
+        def test_env(system_path):
+            return {**command_env(system_path), "HOME": directory.name, "ZDOTDIR": directory.name}
+
+        self.enterContext(patch.object(shell, "_command_env", test_env))
+        Path(directory.name, ".bashrc").write_text("PS1='test> '\n")
         store = Store(directory.name)
         store.select(self.server, "a:1")
         store.db.close()
@@ -256,7 +282,9 @@ class TestTransport(unittest.TestCase):
         window, directory, wait_until = self.open_window()
         window.open_terminal(agent.Workspace(directory.name))
         tabs, first = window.terminals, window.terminal
-        first.entry.set_text("draft")
+        wait_until(lambda: "test>" in screen(first))
+        first.console.feed_child(b"draft")
+        wait_until(lambda: "draft" in screen(first))
         self.assertEqual(first.shell_name, "Bash")
         wait_until(tabs.plus.get_mapped)
         picker = tabs.plus.get_ancestor(Gtk.PopoverBin)
@@ -274,10 +302,9 @@ class TestTransport(unittest.TestCase):
         self.assertEqual(manual.shell_name, "sh")
         self.assertIs(manual.workspace, first.workspace)
         self.assertEqual(window.store.settings["default_shell"], "Bash")
-        manual.entry.set_text("echo $0")
-        manual.entry.emit("activate")
-        wait_until(lambda: not manual.running)
-        self.assertIn("\n/bin/sh", manual.output.get_text())
+        wait_until(lambda: manual.pid)
+        manual.console.feed_child(b"echo $0\r")
+        wait_until(lambda: "\n/bin/sh" in screen(manual))
 
         dialogs.preferences(window)
         dialog = window.get_visible_dialog()
@@ -293,10 +320,81 @@ class TestTransport(unittest.TestCase):
         tabs.plus.emit("clicked")
         self.assertEqual(window.terminal.shell_name, "sh")
         self.assertEqual(first.shell_name, "Bash")
-        self.assertEqual(first.entry.get_text(), "draft")
+        self.assertIn("test> draft", screen(first))
         store = Store(directory.name)
         self.addCleanup(store.db.close)
         self.assertEqual(store.settings["default_shell"], "sh")
+
+    @requires_display
+    def test_interactive_zsh(self):
+        from lantern import agent, shell
+
+        if "Zsh" not in shell.available_shells():
+            self.skipTest("Zsh is not installed")
+        window, directory, wait_until = self.open_window()
+        root = Path(directory.name)
+        (root / ".zshrc").write_text(
+            "PROMPT='%F{magenta}Lantern%f > '\n"
+            "alias report='print -r -- $TERM:$COLORTERM:${PWD:t}:$sample'\n")
+        (root / "folder").mkdir()
+        window.store.preferences(default_shell="Zsh")
+        window.open_terminal(agent.Workspace(root))
+        term = window.terminal
+        wait_until(lambda: "Lantern >" in screen(term))
+        self.assertNotIn("no job control", screen(term))
+        term.console.feed_child(b"cd folder\rsample=saved\r")
+        wait_until(lambda: screen(term).count("Lantern >") >= 3)
+        window.toggle_terminal()
+        window.toggle_terminal()
+        term.console.feed_child(b"report\r")
+        wait_until(lambda: "xterm-256color:truecolor:folder:saved" in screen(term))
+        term.clear_output()
+        wait_until(lambda: "saved" not in screen(term) and "Lantern >" in screen(term))
+        term.console.feed_child(b"sleep 30\r")
+        wait_until(lambda: term.running)
+        term.console.feed_child(b"\x03")
+        wait_until(lambda: screen(term).count("Lantern >") >= 2)
+        window.open_terminal(agent.Workspace(root / "folder"))
+        self.assertIsNot(window.terminal, term)
+        self.assertEqual(window.terminal.shell_name, "Zsh")
+        self.assertEqual(term.workspace.root, root)
+        wait_until(lambda: "Lantern >" in screen(window.terminal))
+        window.terminal.console.feed_child(b"exit 0\r")
+        wait_until(lambda: window.terminal is term)
+        term.console.feed_child(b"exit 0\r")
+        wait_until(lambda: window.terminal is None)
+
+    @requires_display
+    def test_agent_terminal_uses_configured_zsh(self):
+        from lantern import agent, shell
+        from lantern.ui import GLib
+
+        if "Zsh" not in shell.available_shells():
+            self.skipTest("Zsh is not installed")
+        window, directory, wait_until = self.open_window()
+        root = Path(directory.name)
+        (root / ".zshrc").write_text(
+            "print private-startup\nPROMPT='%F{cyan}Lantern%f > '\n"
+            "alias configured='print profile-loaded'\n")
+        workspace = agent.Workspace(root, enabled={"run_command"})
+        session = agent.Session(workspace, lambda e: GLib.idle_add(window.agent_command, e),
+                                default_shell=lambda: "Zsh")
+        self.addCleanup(session.cancel)
+        cancel = threading.Event()
+        target = session.control({"action": "new"}, cancel)
+        response = session.run({**target, "command": "configured"}, cancel)
+        self.assertEqual(response["output"], "profile-loaded\n")
+        wait_until(lambda: window.terminal and screen(window.terminal).count("Lantern >") >= 2)
+        terminal = window.terminal
+        self.assertIn("private-startup", screen(terminal))
+        self.assertIn("Lantern > configured\nprofile-loaded", screen(terminal))
+        self.assertFalse(terminal.tab.manual)
+        terminal.console.feed_child(b"print personal-input\r")
+        wait_until(lambda: "\npersonal-input\n" in screen(terminal))
+        self.assertTrue(terminal.tab.manual)
+        snapshot = session.control({**target, "action": "read"}, cancel)
+        self.assertEqual(snapshot["output"], "profile-loaded\n")
+        self.assertIn("error", session.run({**target, "command": "echo unwanted"}, cancel))
 
     @requires_display
     def test_terminal_resize(self):
@@ -677,7 +775,7 @@ class TestTransport(unittest.TestCase):
     @requires_display
     def test_chat_window(self):
         from lantern import agent, dialogs
-        from lantern.ui import Adw, Gdk, Gtk
+        from lantern.ui import Adw, Gtk
 
         window, directory, wait_until = self.open_window()
         self.assertEqual(window.accent, "purple")
@@ -776,27 +874,20 @@ class TestTransport(unittest.TestCase):
         terminal = window.terminal
         self.assertTrue(window.pane.get_show_sidebar())
         self.assertIsNone(window.get_visible_dialog())
-        self.assertTrue(terminal.prompt.get_visible())
-        terminal.entry.set_text("printf 'local only'")
-        terminal.entry.emit("activate")
-        self.assertFalse(terminal.prompt.get_visible())
-        wait_until(lambda: terminal.cancel is None)
-        self.assertTrue(terminal.prompt.get_visible())
-        self.assertEqual(terminal.output.get_text(), "$ printf 'local only'\nlocal only")
-        window.composer.text.grab_focus()
-        terminal.click.emit("pressed", 1, 40., 240.)
-        wait_until(lambda: window.get_focus().is_ancestor(terminal.entry))
-        terminal.entry.set_text("draft")
-        terminal.history_key(None, Gdk.KEY_Up, 0, 0)
-        self.assertEqual(terminal.entry.get_text(), "printf 'local only'")
-        terminal.history_key(None, Gdk.KEY_Down, 0, 0)
-        self.assertEqual(terminal.entry.get_text(), "draft")
+        wait_until(lambda: "test>" in screen(terminal))
+        terminal.console.feed_child(b"echo 'local only'\r")
+        wait_until(lambda: "\nlocal only\ntest>" in screen(terminal))
+        terminal.console.feed_child(b"draft\x1b[A")
+        wait_until(lambda: screen(terminal).endswith("echo 'local only'"))
+        terminal.console.feed_child(b"\x1b[B")
+        wait_until(lambda: screen(terminal).endswith("draft"))
         self.assertNotIn("run_command", window.workspace.enabled)
         window.toggle_terminal()
         self.assertFalse(window.pane.get_show_sidebar())
         window.toggle_terminal()
         self.assertIs(terminal, window.terminal)
         window.toggle_terminal()
+        wait_until(lambda: not window.terminals.get_mapped())
         menu.popup()
         wait_until(menu.get_visible)
         self.assertEqual(menu.confirmation.get_selected(), 0)
@@ -818,12 +909,12 @@ class TestTransport(unittest.TestCase):
                 tool = {"name": "run_command", "arguments": {"command": "echo hidden-value", "tab_id": str(number)}}
             else:
                 tab = json.loads(body["messages"][-3]["content"])
-                tool = {"name": "run_command", "arguments": {"command": "cat result.txt", **tab}}
+                tool = {"name": "run_command", "arguments": {"command": "cat result.txt", "tab_id": tab["tab_id"]}}
             return json.dumps({"message": {"tool_calls": [{"function": tool}]}, "done": True}).encode() + b"\n"
 
         self.httpd.reply = terminal_reply
         window.store.preferences(default_shell="sh")
-        window.composer.insert("Прочитай через Bash")
+        window.composer.insert("Прочитай через терминал")
         window.send()
         job = window.jobs[ident]
         wait_until(lambda: job.pending)
@@ -836,7 +927,12 @@ class TestTransport(unittest.TestCase):
         tab_id = job.pending.args["tab_id"]
         agent_terminal = next(p.get_child() for p in window.terminals.pages() if p.get_child().tab)
         self.assertEqual(agent_terminal.tab.id, tab_id)
-        self.assertEqual(agent_terminal.shell_name, "Bash")
+        self.assertEqual(agent_terminal.shell_name, "sh")
+        self.assertIn("· sh", agent_terminal.page.get_title())
+        self.assertEqual(job.pending.shell_name, "sh")
+        self.assertIn("Выполнить команду sh?", [w.get_text() for w in widgets(window.messages)
+                                               if isinstance(w, Gtk.Label)])
+        window.store.preferences(default_shell="Bash")
         # Viewing another page during approval cannot change the approved target.
         window.toggle_terminal()
         window.terminals.view.set_selected_page(agent_terminal.page)
@@ -849,12 +945,13 @@ class TestTransport(unittest.TestCase):
         self.assertNotIn("local only", str(self.httpd.body))
         self.assertTrue(window.pane.get_show_sidebar())
         self.assertIs(window.terminal, terminal)
-        self.assertIn(f"[Агент · {window.workspace.name}] $ cat result.txt\napproved", agent_terminal.output.get_text())
-        self.assertNotIn("local only", agent_terminal.output.get_text())
-        self.assertNotIn("approved", terminal.output.get_text())
-        self.assertIn("local only", terminal.output.get_text())
-        self.assertEqual(terminal.entry.get_text(), "draft")
-        self.assertFalse(terminal.running)
+        window.terminals.view.set_selected_page(agent_terminal.page)
+        wait_until(lambda: "cat result.txt\napproved" in screen(agent_terminal))
+        self.assertNotIn("local only", screen(agent_terminal))
+        window.terminals.view.set_selected_page(terminal.page)
+        self.assertNotIn("approved", screen(terminal))
+        self.assertIn("local only", screen(terminal))
+        self.assertTrue(screen(terminal).endswith("draft"))
         # A hidden panel still opens on the command's own tab.
         session = job.session
         cancelled = threading.Event()
@@ -862,54 +959,53 @@ class TestTransport(unittest.TestCase):
         window.split.set_show_sidebar(False)
         running = session.run({"command": "echo partial; sleep 30", "tab_id": tab_id}, cancelled)
         self.assertEqual(running["tab_id"], tab_id)
-        wait_until(lambda: "partial" in agent_terminal.output.get_text())
+        wait_until(lambda: "partial" in screen(agent_terminal))
         self.assertTrue(window.pane.get_show_sidebar())
         self.assertIs(window.terminal, agent_terminal)
         self.assertTrue(agent_terminal.page.get_loading())
-        self.assertFalse(agent_terminal.prompt.get_visible())
+        self.assertFalse(agent_terminal.console.get_input_enabled())
         self.assertTrue(agent_terminal.action.get_visible())
         window.terminals.view.set_selected_page(terminal.page)
-        self.assertTrue(terminal.prompt.get_visible())
-        terminal.entry.set_text("printf concurrent")
-        terminal.entry.emit("activate")
-        wait_until(lambda: terminal.cancel is None)
-        self.assertIn("$ printf concurrent\nconcurrent", terminal.output.get_text())
-        self.assertNotIn("partial", terminal.output.get_text())
+        terminal.console.feed_child(b"\x15echo concurrent\r")
+        wait_until(lambda: "\nconcurrent\ntest>" in screen(terminal))
+        self.assertNotIn("partial", screen(terminal))
         window.terminals.view.set_selected_page(agent_terminal.page)
         opened = session.control({"action": "new"}, cancelled)
         wait_until(lambda: len(window.terminals.pages()) == 3)
         self.assertIs(window.terminal, agent_terminal)
         extra = next(p.get_child() for p in window.terminals.pages()
                      if p.get_child().tab and p.get_child().tab.id == opened["tab_id"])
-        self.assertEqual(extra.output.get_text(), "")
+        self.assertEqual(extra.shell_name, "Bash")
+        self.assertEqual(agent_terminal.shell_name, "sh")
+        window.store.preferences(default_shell="sh")
         other = session.run({"command": "echo another", **opened}, cancelled)
         self.assertEqual(other["tab_id"], opened["tab_id"])
-        wait_until(lambda: not extra.running and "$ echo another\nanother" in extra.output.get_text())
+        wait_until(lambda: not extra.running and not extra.page.get_loading())
         self.assertIs(window.terminal, agent_terminal)
         self.assertTrue(agent_terminal.page.get_loading())
-        self.assertFalse(agent_terminal.prompt.get_visible())
-        self.assertTrue(extra.prompt.get_visible())
-        self.assertNotIn("another", agent_terminal.output.get_text())
-        self.assertNotIn("partial", extra.output.get_text())
+        self.assertFalse(agent_terminal.console.get_input_enabled())
+        self.assertTrue(extra.console.get_input_enabled())
+        self.assertNotIn("another", screen(agent_terminal))
+        self.assertNotIn("partial", screen(extra))
         window.terminals.view.set_selected_page(extra.page)
+        wait_until(lambda: "echo another\nanother" in screen(extra))
         snapshot = session.control({"action": "read", "tab_id": tab_id}, cancelled)
         self.assertEqual(snapshot["output"], "partial\n")
         wait_until(lambda: window.terminal is extra)
         window.terminals.view.set_selected_page(agent_terminal.page)
         agent_terminal.action.emit("clicked")
-        self.assertFalse(agent_terminal.prompt.get_visible())
-        wait_until(lambda: not agent_terminal.running)
-        self.assertTrue(agent_terminal.prompt.get_visible())
-        self.assertIn("Остановлено", agent_terminal.output.get_text())
+        wait_until(lambda: not agent_terminal.running and agent_terminal.console.get_input_enabled())
+        wait_until(lambda: "Остановлено" in screen(agent_terminal))
         window.terminals.view.close_page(extra.page)
         wait_until(lambda: other["tab_id"] not in session.tabs)
         window.terminals.plus.emit("clicked")
         manual = window.terminal
         self.assertIsNone(manual.tab)
         self.assertEqual(manual.shell_name, "sh")
-        self.assertEqual(manual.commands, [])
-        self.assertEqual(manual.output.get_text(), "")
-        window.terminals.view.close_page(manual.page)
+        wait_until(lambda: manual.pid)
+        self.assertNotIn("concurrent", screen(manual))
+        manual.console.feed_child(b"exit 0\r")
+        wait_until(lambda: manual.page not in window.terminals.pages())
         window.terminals.view.set_selected_page(terminal.page)
         window.toggle_terminal()
         wait_until(lambda: not window.terminals.get_mapped())
@@ -937,12 +1033,11 @@ class TestTransport(unittest.TestCase):
         self.assertEqual((Path(directory.name) / "result.txt").read_text(), "improve")
         self.assertEqual(json.loads(self.httpd.body["messages"][-1]["content"])["replacements"], 2)
         # A -> B -> A, even with matching basenames, including a reload from SQLite.
-        terminal.entry.set_text("")
         second = Path(directory.name) / Path(directory.name).name
         second.mkdir()
         window.set_workspace(second)
         wait_until(lambda: window.workspace)
-        self.assertEqual(terminal.workspace.root, second)
+        self.assertEqual(terminal.workspace.root, Path(directory.name))
         window.composer.insert("Только во второй папке")
         window.send()
         wait_until(lambda: not window.busy)
@@ -956,7 +1051,7 @@ class TestTransport(unittest.TestCase):
         window.send()
         wait_until(lambda: not window.busy)
         prompts = [m["content"] for m in self.httpd.body["messages"] if m["role"] == "user"]
-        self.assertEqual(prompts, ["Создай файл", "Прочитай через Bash", "Измени два фрагмента", "Возврат"])
+        self.assertEqual(prompts, ["Создай файл", "Прочитай через терминал", "Измени два фрагмента", "Возврат"])
         self.assertNotIn("workspace_key", str(self.httpd.body))
 
         def language_dialog(title):
@@ -1001,7 +1096,8 @@ class TestTransport(unittest.TestCase):
 
         workspace = window.workspace
         window.open_terminal(workspace)
-        terminal.entry.set_text("ls")
+        terminal.console.feed_child(b"ls")
+        wait_until(lambda: screen(terminal).endswith("test> ls"))
         files = [{"name": "заметки.txt", "text": "Новый чат"}]
         window.composer.set_draft("Привет", files)
         window.chat["messages"][-1]["stats"] = "12 ток.  ·  7.5 ток./с"
@@ -1018,14 +1114,14 @@ class TestTransport(unittest.TestCase):
             self.assertEqual(window.composer.files, files)
             self.assertIs(window.workspace, workspace)
             self.assertIs(window.terminal, terminal)
-            self.assertEqual(terminal.entry.get_text(), "ls")
+            self.assertTrue(screen(terminal).endswith("test> ls"))
             self.assertEqual(window.chat["id"], ident)
             labels = [w.get_text() for w in widgets(window.messages) if isinstance(w, Gtk.Label)]
             self.assertIn("run_command — " + ("Error: tab_id must be a positive integer without quotes." if index
                           else "Ошибка: tab_id должен быть целым числом от 1 без кавычек."), labels)
             if index == 1:
                 self.assertIn("12 tokens  ·  7.5 tokens/s", labels)
-                self.assertIn(f"Bash command · #{tab_id} — Completed", labels)
+                self.assertIn(f"sh command · #{tab_id} — Completed", labels)
                 menu_labels = [w.get_text() for w in widgets(window.composer.agent_menu) if isinstance(w, Gtk.Label)]
                 self.assertIn("Edit files", menu_labels)
                 self.assertIn("All storage", menu_labels)

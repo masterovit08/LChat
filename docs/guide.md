@@ -49,7 +49,7 @@ Lantern adds `prompt_eval_count` and `eval_count` from the same request. The bar
 ## Agent mode
 
 1. Choose a model that supports tools. The **Agent** button beside the paperclip becomes available when Ollama reports the `tools` capability through `/api/tags` or `/api/show`.
-2. Open **Agent → Choose folder…** and select a workspace. You can reopen the [tools menu](screenshots/tools.png) and adjust permissions while Lantern checks access. Sending becomes available when the check finishes. Listing, reading, creating and editing are enabled by default. File deletion and Bash commands require separate opt-in.
+2. Open **Agent → Choose folder…** and select a workspace. You can reopen the [tools menu](screenshots/tools.png) and adjust permissions while Lantern checks access. Sending becomes available when the check finishes. Listing, reading, creating and editing are enabled by default. File deletion and terminal commands require separate opt-in.
 3. Try a request such as “Read `notes.txt` and save a short summary in `summary.md`.”
 4. Review the [proposed action](screenshots/file-approval.png) and click **Allow** or **Deny**. The model receives the result and may request another action. Press `Esc` to stop the request. Completed changes remain on disk.
 
@@ -67,9 +67,9 @@ If the model sends invalid arguments to an enabled tool, Lantern skips that call
 
 Choose **Agent → All storage** and confirm the model and server shown in the warning. Enabled file tools can then access files across the computer with your user permissions. **This can expose personal files to the model.** Switching from a folder keeps your tool selection and resets approvals to **Every action**. Choose a folder again to limit file tools, or click **Disable agent**.
 
-In this mode, file tools accept absolute paths and `~/` for your home directory. Relative paths and Bash commands start at `/`. Approval cards show the full path. All storage has its own conversation context and agent terminal tabs, separate from individual folders.
+In this mode, file tools accept absolute paths and `~/` for your home directory. Relative paths and terminal commands start at `/`. Approval cards show the full path. All storage has its own conversation context and agent terminal tabs, separate from individual folders.
 
-The Flatpak build uses its existing host process permission to run a fixed helper with `/usr/bin/python3` (Python 3.9 or later on the host). The helper opens the host filesystem root for one operation. It receives no model input. File tools work independently of the Bash toggle.
+The Flatpak build uses its existing host process permission to run a fixed helper with `/usr/bin/python3` (Python 3.9 or later on the host). The helper opens the host filesystem root for one operation. It receives no model input. File tools work independently of the **Terminal commands** toggle.
 
 ### Approvals
 
@@ -78,11 +78,11 @@ Open **Agent → Ask for approval** after choosing a workspace. The policy appli
 | Policy | When Lantern asks for approval |
 | --- | --- |
 | Every action | Before each file or terminal operation except creating an empty tab. This is the default. |
-| File writes and deletions | Before creating, editing or deleting a file, sending `Ctrl+C` or running an unrecognized Bash command. Listing folders or agent tabs, reading files or agent output, and simple commands such as `ls`, `cat` and `pwd` run automatically. Compound commands and redirections require approval. |
-| Bash commands only | Before running Bash, listing tabs, reading output or sending `Ctrl+C`. Enabled file tools run automatically. |
+| File writes and deletions | Before creating, editing or deleting a file, sending `Ctrl+C` or running an unrecognized shell command. Listing folders or agent tabs, reading files or agent output, and simple commands such as `ls`, `cat` and `pwd` run automatically. Compound commands and redirections require approval. Outside Bash, quoted arguments and wildcard patterns also require approval. |
+| Terminal commands only | Before running a command, listing tabs, reading output or sending `Ctrl+C`. Enabled file tools run automatically. |
 | Never | Enabled tools run immediately and send their results to the model. |
 
-Changing the policy does not enable any tools. **Bash commands can perform file operations even when the corresponding file tools are disabled.**
+Changing the policy does not enable any tools. **Terminal commands can perform file operations even when the corresponding file tools are disabled.**
 
 ### File access and edits
 
@@ -106,38 +106,42 @@ Switching models or opening another chat resets workspace access for new request
 
 ## Terminal
 
-**Permissions.** Both native and Flatpak builds run shell commands on your computer with your user permissions. Commands can access files outside the workspace, delete data and use the network. The Flatpak package grants Lantern access to `org.freedesktop.Flatpak` to launch host processes through `flatpak-spawn --host`. This is a powerful permission. Agent commands still require **Agent → Bash commands**, and **Every action** is the default approval policy.
+**Permissions.** Both native and Flatpak builds run shell commands on your computer with your user permissions. Commands can access files outside the workspace, delete data and use the network. The Flatpak package grants Lantern access to `org.freedesktop.Flatpak` to launch host processes through `flatpak-spawn --host`. This is a powerful permission. Agent commands still require **Agent → Terminal commands**, and **Every action** is the default approval policy.
 
-Lantern resolves a folder selected through the document portal to its original host path before starting the shell. This lets scripts such as `.venv/bin/pip` find the absolute interpreter path recorded when the environment was created. Hover over the folder name to check the path. Each command starts with a minimal environment, so use `.venv/bin/python -m pip --version` to check a project's Python.
+Lantern resolves a folder selected through the document portal to its original host path before starting the shell. This lets scripts such as `.venv/bin/pip` find the absolute interpreter path recorded when the environment was created. Hover over the folder name to check the starting path.
 
-Manual and agent commands can run `rustc`, `cargo` and other tools installed in `~/.cargo/bin` without sourcing shell profiles. Lantern respects absolute `CARGO_HOME` and `RUSTUP_HOME` paths supplied to the app. In **File writes and deletions** mode, automatically approved read-only commands still search only `/usr/bin` and `/bin`.
+Lantern includes `~/.cargo/bin` (or `$CARGO_HOME/bin`) in the path for Rust tools. In **File writes and deletions** mode, automatically approved read-only commands still search only `/usr/bin` and `/bin`.
 
 ### Manual tabs
 
 Click the terminal icon beside **Thinking** or press `` Ctrl+` `` to open the [terminal panel](screenshots/shells.png). It appears on the right, or over the chat in narrow windows. Drag the left edge to resize it. Lantern remembers the width. Double-click the edge to restore automatic sizing.
 
-Click **+** for another tab in the current folder. Right-click **+** to choose a shell for just that tab. Lantern lists Bash, Zsh, fish, sh and dash when installed in their standard system locations. Change **Settings → Terminal → Default shell** to use a different shell for new manual tabs. Existing tabs keep their shell, and agent tabs always use Bash.
+Click **+** for another tab in the current folder. Right-click **+** to choose a shell for just that tab. Lantern lists Bash, Zsh, fish, sh and dash when installed in their standard system locations. **Settings → Terminal → Default shell** applies to new manual and agent tabs. Existing tabs keep their shell.
 
-Click the folder name to choose a different directory. Each tab keeps its own output, draft and command history.
+Each manual tab runs an interactive shell on your computer, including in Flatpak. Zsh reads `.zshrc`, Bash reads `.bashrc` and fish loads its normal configuration. Your prompt, aliases, plugins, completions and shell history work as configured. Open a new tab after editing startup files. For prompt icons, install the font your theme requires. Lantern uses the GNOME monospace font and a black background.
+
+Use `cd` to navigate. The working directory, variables and running programs stay in that tab when you hide the panel or change the agent workspace. Click the folder name to open a different folder in a new tab.
 
 If there isn't room for both sidebars, chat history slides out of the way until you close the terminal. History you hid with `F9` stays hidden.
 
-The `$` prompt appears when the tab is ready for a command. It disappears while a command runs and returns when the process exits or stops. You can use another idle tab in the meantime.
-
-Click inside a tab, type a command and press `Enter`. Use `↑` and `↓` to browse history. Manual commands work without a model. Lantern never forwards manual input or output through its terminal tools, even if you type in an idle agent tab.
+Use `Ctrl+Shift+C` and `Ctrl+Shift+V` to copy and paste. Press `Ctrl+C` to interrupt a foreground command or type `exit` to end the shell. Manual tabs work without a model. Lantern never forwards manual input or output through its terminal tools, even if you type in an idle agent tab.
 
 ### Agent tabs
 
-Try “Use Bash to compare observing times in `log.csv`.” Review the [command, host path and tab number](screenshots/bash-approval.png) and click **Run** if prompted. The [terminal opens automatically](screenshots/agent-terminal.png) when a command starts. If the panel is already visible, you stay on the tab you're viewing. You can switch tabs even while approval is pending without redirecting the command.
+Try “Use the terminal to compare observing times in `log.csv`.” Review the [command, shell, host path and tab number](screenshots/bash-approval.png) and click **Run** if prompted. The [terminal opens automatically](screenshots/agent-terminal.png) when a command starts. If the panel is already visible, you stay on the tab you're viewing. You can switch tabs even while approval is pending without redirecting the command.
 
-- The agent gets a `tab_id` by calling `terminal_tab` with `action: "new"` to create an empty tab or `action: "list"` to find an available one.
+- The agent receives the `tab_id` and shell name from `terminal_tab` with `action: "new"` to create an empty tab or `action: "list"` to find an available one.
 - Every `run_command` must specify a `tab_id`. A missing, closed or busy target prevents execution. After one second the model gets the output so far and `running: true` if the command is still running. The agent can use a different ID for concurrent work.
 - `read` retrieves the latest agent command's output and status for a specific `tab_id`, optionally waiting up to 30 seconds. Access is scoped to the same chat, server, model and workspace. Closing the tab removes that access.
 - `send_keys` with `tab_id` and `keys: "Ctrl+C"` sends `SIGINT` to the agent command's process group. The process can clean up or ignore the interrupt. The result reports whether it is still running. This shortcut cannot target manual commands.
 
 Hiding the panel keeps processes running. Use **Stop** in the tab to end one process. Closing a busy tab asks for confirmation. Stopping generation cancels processes started by that request. Quitting Lantern stops all its running commands.
 
-Each command starts a fresh, noninteractive shell without user startup files. Use `cd src && ls` to change folders within a command. Interactive input and full-screen programs are unsupported. Each run is limited to 8 KiB of command text and 64 KiB of combined output. Manual commands have a 120-second timeout. Agent commands have no fixed time limit. Stopping a process leaves completed changes in place.
+Agent tabs show the same interactive shell, prompt and plugins as manual tabs. **Typing in an idle agent tab takes it over for personal use.** The agent can still read its last command's result, but must use another tab for new commands. Your input, shell history and startup messages aren't copied from the terminal into the chat.
+
+Each agent command runs in a separate instance of the selected shell. It loads your startup files, so your aliases, functions and exported variables can affect the command and its output. Review commands with that in mind. In **File writes and deletions** mode, automatically approved read-only commands skip personal startup files and use the system path so an alias cannot change what runs.
+
+Agent commands have no interactive input. Use `cd src && ls` to change folders within a command. Changes to the shell's working directory and variables don't carry over to the next command. Each run is limited to 8 KiB of command text and 64 KiB of combined output, with no fixed time limit. Stopping a process leaves completed changes in place.
 
 ## Privacy and storage
 
@@ -163,7 +167,7 @@ Changing the application ID gives Lantern a separate data directory. To bring ov
 
 ## Native development
 
-Install Python 3, PyGObject, GTK 4 and libadwaita through your distribution. Lantern has been tested with GTK 4.24 and libadwaita 1.10. Run these commands from the project root:
+Install Python 3, PyGObject, GTK 4, libadwaita and VTE for GTK 4 with its introspection bindings (`Vte 3.91`, `gir1.2-vte-3.91` on Debian). Lantern has been tested with GTK 4.24 and libadwaita 1.10. Run these commands from the project root:
 
 ```sh
 python3 -m venv --system-site-packages .venv

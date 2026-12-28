@@ -20,9 +20,10 @@ class CommandEvent:
 class Tab:
     ids = count(1)
 
-    def __init__(self, session):
+    def __init__(self, session, shell_name):
         self.id = next(self.ids)
         self.session = session
+        self.shell_name = shell_name
         self.manual = False
         self.done = threading.Event()
         self.done.set()
@@ -41,7 +42,8 @@ class Tab:
 
         try:
             result = shell.run(self.session.workspace, command, self.cancel, progress,
-                               timeout=None, system_path=system_path, interrupt=self.interrupt)
+                               timeout=None, system_path=system_path, interrupt=self.interrupt,
+                               shell_name=self.shell_name)
             self.result = result or {"output": "", "stopped": "Остановлено"}
             text = shell.transcript(result)
         except Exception as exc:
@@ -65,9 +67,10 @@ class Tab:
 class Session:
     """Only expose this chat, model and workspace's agent output to its model."""
 
-    def __init__(self, workspace, emit):
+    def __init__(self, workspace, emit, *, default_shell=lambda: "Bash"):
         self.workspace = workspace
         self.emit = emit
+        self.default_shell = default_shell
         self.tabs = {}
         self.lock = threading.Lock()
         self.closed = False
@@ -75,6 +78,11 @@ class Session:
     def _target(self, args):
         tab_id = args.get("tab_id")
         return self.tabs.get(tab_id) if type(tab_id) is int else None
+
+    def shell_for(self, args):
+        with self.lock:
+            tab = self._target(args)
+            return tab.shell_name if tab else None
 
     def run(self, args, cancelled, system_path=False):
         with self.lock:
@@ -110,12 +118,16 @@ class Session:
             if self.closed or cancelled.is_set():
                 return {"error": "Cancelled"}
             if action == "new":
-                tab = Tab(self)
+                # Sessions outlive preference changes. Only new tabs pick them up.
+                name = self.default_shell()
+                if name not in shell.SHELLS:
+                    return {"error": "Invalid default shell"}
+                tab = Tab(self, name)
                 self.tabs[tab.id] = tab
                 self.emit(CommandEvent(tab, created=True))
-                return {"tab_id": tab.id}
+                return {"tab_id": tab.id, "shell": tab.shell_name}
             if action == "list":
-                return {"tabs": [{"tab_id": t.id, "running": not t.done.is_set(),
+                return {"tabs": [{"tab_id": t.id, "shell": t.shell_name, "running": not t.done.is_set(),
                                   "available": t.done.is_set() and not t.manual}
                                  for t in self.tabs.values()]}
             if action not in ("read", "send_keys"):

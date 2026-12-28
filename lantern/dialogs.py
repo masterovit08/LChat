@@ -1,9 +1,9 @@
-from threading import Event, Thread
+from threading import Thread
 
 from .i18n import LANGUAGES, tr
 from . import agent, ollama, shell
 from .store import UI_SCALES
-from .ui import (ACCENTS, Adw, Gdk, Gtk, GLib, Pango, CENTER, column, row, label, icon, button, scroll,
+from .ui import (ACCENTS, Adw, Gtk, GLib, Pango, CENTER, column, row, label, icon, button, scroll,
                  clear, truncated)
 
 
@@ -115,7 +115,7 @@ def choose_folder(window, title, callback):
 
 class AgentMenu(Gtk.Popover):
     GROUPS = (
-        ("terminal", "Команды Bash", {"run_command"}),
+        ("terminal", "Команды терминала", {"run_command"}),
         ("folder", "Просмотр папок", {"list_directory"}),
         ("document-open", "Чтение файлов", {"read_file"}),
         ("document-new", "Создание файлов", {"create_file"}),
@@ -362,14 +362,20 @@ class TerminalTabs(Gtk.Box):
         return [self.view.get_nth_page(i) for i in range(self.view.get_n_pages())]
 
     def add(self, workspace, tab=None, *, shell_name=None):
-        name = "Bash" if tab else shell_name or self.window.store.settings["default_shell"]
-        terminal = Terminal(self, workspace, tab, name)
+        try:
+            from .interactive import Terminal
+        except (ImportError, ValueError):
+            self.window.toast(tr("Для терминала установите VTE для GTK 4 (Vte 3.91)."))
+            return None
+        name = tab.shell_name if tab else shell_name or self.window.store.settings["default_shell"]
+        terminal = Terminal(self, workspace, name, tab)
         page = self.view.append(terminal)
         terminal.page = page
         terminal.update_language()
+        terminal.start()
         if not tab:
             self.view.set_selected_page(page)
-            terminal.entry.grab_focus()
+            terminal.focus_input()
         return terminal
 
     def selected(self, *_):
@@ -379,7 +385,7 @@ class TerminalTabs(Gtk.Box):
             return
         self.folder_name.set_text(terminal.workspace.name)
         self.folder.set_tooltip_text(tr("Сменить папку") + "\n" + str(terminal.workspace.host_root))
-        self.clear.set_sensitive(not terminal.running)
+        self.clear.set_sensitive(not self.view.get_selected_page().get_loading())
 
     def update_language(self):
         self.handle.set_tooltip_text(tr("Перетащите для изменения ширины. Двойной щелчок — сброс."))
@@ -420,204 +426,15 @@ class TerminalTabs(Gtk.Box):
         terminal = next((p.get_child() for p in self.pages() if p.get_child().tab is tab), None)
         if not terminal and (event.created or event.command is not None):
             terminal = self.add(tab.session.workspace, tab)
+        if not terminal or event.created:
+            return
         if event.command is not None:
             # Only reveal the target when opening a hidden panel. The page
             # being viewed never determines where a command runs.
             if not self.window.pane.get_show_sidebar():
                 self.view.set_selected_page(terminal.page)
                 self.window.pane.set_show_sidebar(True)
-            prompt = f"[{tr('Агент')} · {terminal.workspace.name}] $ {event.command}"
-            terminal.begin(tab, prompt)
-        elif terminal and not event.created:
-            terminal.display(tab, event.output, event.done)
-
-
-class Terminal(Gtk.Box):
-    """A tab owns its transcript, input history, draft and stop button."""
-
-    def __init__(self, tabs, workspace, tab, shell_name):
-        super().__init__()
-        self.tabs = tabs
-        self.tab = tab
-        self.shell_name = shell_name
-        self.page = None
-        self.workspace = workspace
-        self.cancel = None
-        self.history = ""
-        self.running = {}
-        self.commands = []
-        self.pos = 0
-        self.draft = ""
-        body = column(2, margin_start=14, margin_end=12, margin_bottom=10, margin_top=8)
-        self.output = label("", "monospace", "console-output", wrap=True, selectable=True,
-                            wrap_mode=Pango.WrapMode.WORD_CHAR, visible=False)
-        body.append(self.output)
-        self.console = scroll(body, vexpand=True, hexpand=True)
-        self.console.get_vadjustment().connect("changed", lambda _: GLib.idle_add(self.bottom))
-        self.click = Gtk.GestureClick(button=1)
-        self.click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        self.click.connect("pressed", self.focus_prompt)
-        self.console.add_controller(self.click)
-        self.append(self.console)
-        controls = row(8)
-        self.prompt = label("$", "monospace")
-        controls.append(self.prompt)
-        self.entry = Gtk.Entry(hexpand=True, css_classes=["monospace"])
-        self.action = button("media-playback-start", "", self.submit, "flat", "compact")
-        self.entry.connect("activate", lambda _: self.submit())
-        keys = Gtk.EventControllerKey()
-        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        keys.connect("key-pressed", self.history_key)
-        self.entry.add_controller(keys)
-        controls.append(self.entry)
-        controls.append(self.action)
-        body.append(controls)
-
-    def update_language(self):
-        title = f"{tr('Агент')} #{self.tab.id}" if self.tab else f"{self.shell_name} · {self.workspace.name}"
-        self.page.set_title(title)
-        details = tr("{} · система").format(self.shell_name) + "\n" + str(self.workspace.host_root)
-        self.page.set_tooltip(GLib.markup_escape_text(details))
-        self.entry.set_tooltip_text(details)
-        self.action.set_tooltip_text(tr("Остановить") if self.running else tr("Выполнить"))
-
-    def use_workspace(self, workspace, *, automatic=False):
-        if self.workspace.key == workspace.key:
-            return
-        if self.tab or self.running:
-            self.tabs.add(workspace)
-            return
-        # A draft belongs to the folder where it was typed.
-        if automatic and self.entry.get_text():
-            return
-        self.workspace = workspace
-        self.update_language()
-        self.commands.clear()
-        self.pos = 0
-        self.draft = ""
-        self.entry.set_text("")
-        self.history += f"\n── {workspace.name} ──\n"
-        self.refresh_output()
-
-    def refresh_output(self):
-        live = "\n".join(prompt + text for prompt, text in self.running.values())
-        self.output.set_text((self.history + live).rstrip("\n"))
-        self.output.set_visible(bool(self.history or live))
-        busy = bool(self.running)
-        if busy and self.entry.get_sensitive() and self is self.tabs.current:
-            focus = self.tabs.window.get_focus()
-            if focus and focus.is_ancestor(self.entry):
-                self.action.grab_focus()
-        self.page.set_loading(busy)
-        self.action.set_icon_name("media-playback-stop-symbolic" if busy else "media-playback-start-symbolic")
-        self.action.set_tooltip_text(tr("Остановить") if busy else tr("Выполнить"))
-        self.prompt.set_visible(not busy)
-        self.entry.set_sensitive(not busy)
-        if self is self.tabs.current:
-            self.tabs.selected()
-
-    def begin(self, token, prompt):
-        self.running[token] = (prompt + "\n", "")
-        self.refresh_output()
-
-    def display(self, token, text, done=False):
-        if token not in self.running:
-            return
-        prompt, _ = self.running[token]
-        if done:
-            del self.running[token]
-            self.history = (self.history + prompt + (text + "\n" if text else ""))[-100000:]
-        else:
-            self.running[token] = (prompt, text)
-        self.refresh_output()
-
-    def focus_prompt(self, gesture, presses, x, y):
-        # A selectable label takes focus and consumes the release. Let its press
-        # handler finish first, without claiming the gesture used to select text.
-        def focus():
-            if self.get_mapped() and not self.running:
-                self.entry.grab_focus_without_selecting()
-
-        if presses == 1 and not self.running:
-            GLib.idle_add(focus)
-
-    def history_key(self, _, key, code, mods):
-        if key not in (Gdk.KEY_Up, Gdk.KEY_Down) or not self.commands:
-            return False
-        if self.pos == len(self.commands):
-            self.draft = self.entry.get_text()
-        delta = -1 if key == Gdk.KEY_Up else 1
-        self.pos = min(len(self.commands), max(0, self.pos + delta))
-        self.entry.set_text(self.draft if self.pos == len(self.commands) else self.commands[self.pos])
-        self.entry.set_position(-1)
-        return True
-
-    def clear_output(self):
-        if self.tab:
-            with self.tab.session.lock:
-                if self.tab.done.is_set():
-                    self.tab.result = {k: v for k, v in self.tab.result.items() if k != "output"}
-        self.history = ""
-        self.output.set_text("")
-        self.output.set_visible(False)
-        self.entry.grab_focus()
-
-    def bottom(self):
-        adj = self.console.get_vadjustment()
-        adj.set_value(max(0, adj.get_upper() - adj.get_page_size()))
-
-    def stop(self):
-        if self.tab:
-            self.tab.session.close(self.tab)
-        if self.cancel:
-            self.cancel.set()
-            self.cancel = None
-
-    def submit(self):
-        if self.cancel:
-            self.cancel.set()
-            return
-        if self.tab and self.tab in self.running:
-            self.tab.cancel.set()
-            return
-        command = self.entry.get_text()
-        if not command.strip():
-            return
-        if self.tab:
-            with self.tab.session.lock:
-                if not self.tab.done.is_set():
-                    return
-                self.tab.manual = True
-        self.cancel = Event()
-        token = self.cancel
-        self.commands = (self.commands + [command])[-100:]
-        self.pos = len(self.commands)
-        self.action.grab_focus()
-        self.entry.set_text("")
-        self.begin(token, f"$ {command}")
-
-        def display(text, done=False):
-            if self.cancel is not token:
-                return
-            self.display(token, text, done)
-            if done:
-                self.cancel = None
-                if self.tab:
-                    with self.tab.session.lock:
-                        self.tab.manual = False
-                if self.action.has_focus():
-                    self.entry.grab_focus()
-
-        def worker():
-            try:
-                result = shell.run(self.workspace, command, token,
-                                   lambda text: GLib.idle_add(display, text), shell_name=self.shell_name)
-                text = shell.transcript(result)
-            except (ValueError, OSError) as exc:
-                text = tr(str(exc))
-            GLib.idle_add(display, text, True)
-
-        Thread(target=worker, daemon=True).start()
+        terminal.agent_event(event)
 
 
 def servers(window):
@@ -769,7 +586,7 @@ def preferences(window):
     dialog.connect("closed", lambda _: window.set_ui_scale(settings["ui_scale"]))
     body.append(look)
     terminal = Adw.PreferencesGroup(title=tr("Терминал"),
-                                    description=tr("Для новых вкладок. Агент всегда использует Bash."))
+                                    description=tr("Для новых вкладок пользователя и агента."))
     default_shell = Adw.ComboRow(title=tr("Оболочка по умолчанию"), use_subtitle=True,
                                 model=Gtk.StringList.new([settings["default_shell"]]), sensitive=False)
     terminal.add(default_shell)

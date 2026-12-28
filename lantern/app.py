@@ -193,6 +193,7 @@ class Window(Adw.ApplicationWindow):
         self.toasts.add_toast(Adw.Toast(title=title, timeout=3, use_markup=False))
 
     def setup_actions(self, app):
+        shortcuts = []
         for name, keys, func in [
             ("new", ["<Control>n"], self.new_chat), ("search", ["<Control>f"], self.find),
             ("settings", ["<Control>comma"], lambda: dialogs.preferences(self)),
@@ -204,6 +205,18 @@ class Window(Adw.ApplicationWindow):
             action.connect("activate", lambda *_, f=func: f())
             self.add_action(action)
             app.set_accels_for_action("win." + name, keys)
+            if name != "terminal":
+                shortcuts.append(action)
+
+        def focus_changed(*_):
+            # Give the interactive shell Ctrl+L, Ctrl+F, Esc and other keys
+            # that also have a meaning in the chat window.
+            terminal = self.terminal
+            in_shell = terminal and self.get_focus() is terminal.console
+            for action in shortcuts:
+                action.set_enabled(not in_shell)
+
+        self.connect("notify::focus-widget", focus_changed)
 
     def setup_sidebar(self):
         view = Adw.ToolbarView(css_classes=["history-panel"])
@@ -434,13 +447,14 @@ class Window(Adw.ApplicationWindow):
         return self.terminals
 
     def open_terminal(self, workspace):
-        if not self.terminal:
-            self.terminal_panel().add(workspace)
-        else:
-            self.terminal.use_workspace(workspace)
+        # Never inject a cd command into a live prompt or interrupt a job.
+        current = self.terminal
+        if not current or current.workspace.key != workspace.key:
+            name = current.shell_name if current and not current.tab else None
+            if not self.terminal_panel().add(workspace, shell_name=name):
+                return
         self.pane.set_show_sidebar(True)
-        if not self.terminal.running:
-            self.terminal.entry.grab_focus()
+        self.terminal.focus_input()
 
     def agent_command(self, event):
         if not self.closing:
@@ -642,8 +656,6 @@ class Window(Adw.ApplicationWindow):
                 workspace.enabled = pending.enabled
                 workspace.confirmation = pending.confirmation
                 self.workspace = workspace
-                if self.terminal:
-                    self.terminal.use_workspace(workspace, automatic=True)
             self.composer.agent_menu.refresh()
             self.composer.update()
 
@@ -787,7 +799,9 @@ class Window(Adw.ApplicationWindow):
         if workspace and "run_command" in workspace.enabled:
             key = self.chat["id"], self.server, self.model, workspace.key
             if key not in self.sessions:
-                self.sessions[key] = agent.Session(workspace, lambda e: GLib.idle_add(self.agent_command, e))
+                self.sessions[key] = agent.Session(
+                    workspace, lambda e: GLib.idle_add(self.agent_command, e),
+                    default_shell=lambda: self.store.settings["default_shell"])
             session = self.sessions[key]
         think = None
         if ollama.thinking_default(info) is not None or info.get("_checking"):

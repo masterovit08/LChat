@@ -2,7 +2,7 @@ import base64
 from pathlib import Path
 
 from .i18n import tr
-from . import agent, dialogs, ollama, shell, timeline
+from . import agent, dialogs, ollama, timeline
 from .markdown import Markdown, parse_reasoning
 from .ui import (ART, CENTER, END, START, Adw, Gdk, GLib, Gtk, Pango, button, clear, column,
                  copy_button, icon, label, row, scroll, truncated)
@@ -384,7 +384,8 @@ def approval_card(job, decide):
         title = tr(TAB_ACTIONS[args["action"]]) + "?"
         changes = args["action"] == "send_keys"
     elif command:
-        title = tr("Выполнить команду Bash?")
+        title = (tr("Выполнить команду {}?").format(request.shell_name) if request.shell_name
+                 else tr("Выполнить команду?"))
     elif request.name == "edit_file":
         title = tr("Применить правки ({})?").format(len(args["edits"]))
     else:
@@ -393,7 +394,9 @@ def approval_card(job, decide):
     box.append(heading)
     location = job.workspace.display_path(args.get("path", "."))
     if command or control:
-        location = str(job.workspace.host_root) + " · " + tr(shell.ENVIRONMENT)
+        location = str(job.workspace.host_root)
+        if request.shell_name:
+            location += " · " + tr("{} · система").format(request.shell_name)
         if "tab_id" in args:
             location += f" · #{args['tab_id']}"
     if job.workspace.full_access:
@@ -447,7 +450,11 @@ def tool_title(entry):
     if "reason" in entry:
         return entry["name"]
     if entry["name"] in agent.SHELL_TOOLS:
-        title = tr(TAB_ACTIONS[entry["action"]]) if "action" in entry else tr("Команда Bash")
+        if "action" in entry:
+            title = tr(TAB_ACTIONS[entry["action"]])
+        else:
+            # Commands saved before per-tab shell selection always ran in Bash.
+            title = tr("Команда {}").format(entry.get("shell", "Bash"))
         if entry.get("tab_id"):
             title += f" · #{entry['tab_id']}"
         return title

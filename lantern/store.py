@@ -17,7 +17,7 @@ class Store:
     def __init__(self, directory):
         path = Path(directory)
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path / "lchat.db")
+        self.db = sqlite3.connect(path / "lantern.db")
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS chats (

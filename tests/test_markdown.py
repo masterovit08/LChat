@@ -2,12 +2,12 @@ import os
 import unittest
 
 
-@unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+@unittest.skipUnless(os.environ.get("LANTERN_TEST_UI"), "Требуется графический сеанс")
 class TestMarkdown(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from lchat.ui import Adw
-        from lchat import markdown
+        from lantern.ui import Adw
+        from lantern import markdown
         Adw.init()
         cls.md = markdown
 
@@ -36,7 +36,7 @@ print("тест")
                          ["heading", "block_code", "table", "list", "block_quote"])
 
     def test_reasoning_markdown(self):
-        from lchat.conversation import Answer
+        from lantern.conversation import Answer
 
         message = {"model": "Test", "content": "", "thinking": "## Plan\n\nCheck **this"}
         answer = Answer(message, True, None)
@@ -57,7 +57,7 @@ print("тест")
         self.assertEqual(saved.body.get_first_child().get_text(), "Done")
 
     def test_indented_reasoning_is_prose(self):
-        from lchat.conversation import Answer
+        from lantern.conversation import Answer
 
         for indent in ("    ", "\t", "        "):
             with self.subTest(indent=indent):
@@ -77,7 +77,7 @@ print("тест")
         self.assertEqual([t["type"] for t in mixed], ["paragraph"] * 3)
 
     def test_reasoning_preserves_fenced_code(self):
-        from lchat.conversation import Answer
+        from lantern.conversation import Answer
 
         text = "Сначала проверю.\n\n    **Пример:**\n\n    ```python\n    if ok:\n        run()\n    ```"
         message = {"model": "Test", "content": "", "thinking": text,
@@ -90,7 +90,7 @@ print("тест")
         self.assertEqual(message["thinking"], text)
 
     def test_whole_reasoning_in_markdown_fence(self):
-        from lchat.conversation import ThinkingText
+        from lantern.conversation import ThinkingText
 
         thinking = ThinkingText(True)
         thinking.update("```markdown\n## План\n\n**Проверка**\n```")

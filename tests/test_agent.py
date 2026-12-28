@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from lchat import agent, ollama, shell
+from lantern import agent, ollama, shell
 
 
 def call(name, path, **fields):

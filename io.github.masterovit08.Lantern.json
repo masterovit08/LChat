@@ -1,9 +1,9 @@
 {
-    "app-id": "io.github.ilrez.LChat",
+    "app-id": "io.github.masterovit08.Lantern",
     "runtime": "org.gnome.Platform",
     "runtime-version": "51",
     "sdk": "org.gnome.Sdk",
-    "command": "lchat",
+    "command": "lantern",
     "finish-args": [
         "--share=ipc",
         "--share=network",
@@ -17,7 +17,7 @@
             "name": "markdown",
             "buildsystem": "simple",
             "build-commands": [
-                "python3 -m pip install --no-index --no-deps --no-compile --target=/app/share/lchat *.whl"
+                "python3 -m pip install --no-index --no-deps --no-compile --target=/app/share/lantern *.whl"
             ],
             "sources": [
                 {
@@ -33,7 +33,7 @@
             ]
         },
         {
-            "name": "lchat",
+            "name": "lantern",
             "buildsystem": "meson",
             "sources": [{"type": "dir", "path": ".", "skip": [".venv", "_build", ".flatpak-builder", ".flatpak", ".cache", "dist", "docs"]}]
         }

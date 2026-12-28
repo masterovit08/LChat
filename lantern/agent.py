@@ -451,7 +451,7 @@ class Workspace(WorkspaceSettings):
                 return {"deleted": True}
             data, count = apply_edits(text, args.get("edits", [args]))
             # Never truncate the original or follow a re-targeted link on write.
-            tmp = ".lchat-" + os.urandom(12).hex()
+            tmp = ".lantern-" + os.urandom(12).hex()
             self._create(fd, tmp, data, original.st_mode & 0o777)
             try:
                 self._check_unchanged(fd, filename, original)

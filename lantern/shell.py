@@ -39,7 +39,7 @@ def available_shells():
     # Probe fixed system paths in one call, without executing the candidates.
     args = ["/usr/bin/flatpak-spawn", "--host", "--watch-bus", "--clear-env", "--directory=/",
             *SHELLS["Bash"], 'for p; do if [[ -f $p && -x $p ]]; then echo "$p"; fi; done',
-            "lchat", *paths.values()]
+            "lantern", *paths.values()]
     try:
         result = subprocess.run(args, env=_launcher_env(), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=True)
@@ -137,7 +137,7 @@ def _launch(workspace, fd, command, system_path, shell_name):
         options["stdin"] = fd
         args.extend([*SHELLS["Bash"], '[[ . -ef /proc/self/fd/0 ]] || '
                      '{ echo "Workspace does not match the host directory" >&2; exit 125; }\n'
-                     'exec "$@" </dev/null', "lchat"])
+                     'exec "$@" </dev/null', "lantern"])
     return subprocess.Popen([*args, *interpreter, command], env=_launcher_env(), **options)
 
 

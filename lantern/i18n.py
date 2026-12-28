@@ -1,4 +1,4 @@
-"""LChat's own interface strings. Never translate chat text or tool arguments."""
+"""Lantern's own interface strings. Never translate chat text or tool arguments."""
 
 LANGUAGES = {"ru": "Русский", "en": "English"}
 DEFAULT_LANGUAGE = "ru"
@@ -36,7 +36,7 @@ EN = {
     "Терминал": "Terminal",
     "Серверы Ollama": "Ollama servers",
     "Настройки": "Settings",
-    "О приложении": "About LChat",
+    "О приложении": "About Lantern",
     "Сегодня": "Today",
     "Вчера": "Yesterday",
     "Ранее": "Older",
@@ -132,7 +132,7 @@ EN = {
     "Модель не вернула текст ответа.": "The model returned no text.",
 
     # Welcome screen and composer
-    "Добро пожаловать в LChat": "Welcome to LChat",
+    "Добро пожаловать в Lantern": "Welcome to Lantern",
     "С чего начнём?": "Where should we start?",
     "Объяснить тему": "Explain a topic",
     "Объясни простыми словами и приведи пример: ": "Explain this in simple terms and give an example: ",

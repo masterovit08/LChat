@@ -2,5 +2,5 @@
 import sys
 sys.path.insert(0, '@pkgdir@')
 sys.path.insert(0, '@pkgdir@/..')
-from lchat.app import main
+from lantern.app import main
 sys.exit(main())

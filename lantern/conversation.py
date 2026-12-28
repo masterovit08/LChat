@@ -21,11 +21,14 @@ def welcome(window):
                  margin_start=16, margin_end=16)
     art = Gtk.Picture.new_for_filename(str(ART / "welcome.svg"))
     art.add_css_class("brand-art")
-    art.set_halign(CENTER)
-    art.set_size_request(280, 162)
-    box.append(art)
+    scene = Gtk.Overlay(child=art, halign=CENTER, width_request=280, height_request=162)
+    lamp = icon("logo", 134)
+    lamp.set_halign(CENTER)
+    lamp.set_valign(CENTER)
+    scene.add_overlay(lamp)
+    box.append(scene)
     online = bool(window.model and window.model in window.models)
-    title = tr("С чего начнём?") if online else tr("Добро пожаловать в LChat")
+    title = tr("С чего начнём?") if online else tr("Добро пожаловать в Lantern")
     box.append(label(title, "welcome-title", halign=CENTER, wrap=True,
                      justify=Gtk.Justification.CENTER, margin_top=8))
     if online:

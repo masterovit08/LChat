@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Lantern
+GenericName=AI Assistant
+GenericName[ru]=ИИ-ассистент
+Comment=Chat and work with Ollama models
+Comment[ru]=Общайтесь и работайте с моделями Ollama
+Exec=lantern
+Icon=io.github.masterovit08.Lantern
+Terminal=false
+Type=Application
+Categories=GNOME;GTK;Network;Chat;
+Keywords=Ollama;AI;LLM;Markdown;Chat;Agent;
+Keywords[ru]=Ollama;ИИ;LLM;Markdown;Чат;Агент;

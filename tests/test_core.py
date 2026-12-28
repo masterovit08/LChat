@@ -6,8 +6,10 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from lchat import ollama
-from lchat.store import UI_SCALES, Store, export_markdown
+from lantern import ollama
+from lantern.store import UI_SCALES, Store, export_markdown
+
+requires_display = unittest.skipUnless(os.environ.get("LANTERN_TEST_UI"), "Требуется графический сеанс")
 
 
 def widgets(parent):
@@ -143,8 +145,8 @@ class TestTransport(unittest.TestCase):
         self.assertEqual(len(events), 1)
 
     def open_window(self):
-        from lchat.app import Application, Window
-        from lchat.ui import Gio, GLib
+        from lantern.app import Application, Window
+        from lantern.ui import Gio, GLib
 
         def wait_until(predicate):
             loop = GLib.MainLoop()
@@ -185,10 +187,10 @@ class TestTransport(unittest.TestCase):
         wait_until(lambda: not window.loading)
         return window, directory, wait_until
 
-    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    @requires_display
     def test_ui_scale(self):
-        from lchat import dialogs
-        from lchat.ui import Adw, Gtk
+        from lantern import dialogs
+        from lantern.ui import Adw, Gtk
 
         window, directory, wait_until = self.open_window()
         window.composer.insert("Keep this draft")
@@ -227,7 +229,7 @@ class TestTransport(unittest.TestCase):
         self.addCleanup(store.db.close)
         self.assertEqual(store.settings["ui_scale"], 125)
 
-    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    @requires_display
     def test_composer_resize(self):
         window, _, wait_until = self.open_window()
         composer = window.composer
@@ -246,10 +248,10 @@ class TestTransport(unittest.TestCase):
         self.assertGreater(composer.get_width(), small_width)
         self.assertEqual(composer.value(), "line\n" * 25)
 
-    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    @requires_display
     def test_terminal_shell_picker(self):
-        from lchat import agent, dialogs
-        from lchat.ui import Adw, Gtk
+        from lantern import agent, dialogs
+        from lantern.ui import Adw, Gtk
 
         window, directory, wait_until = self.open_window()
         window.open_terminal(agent.Workspace(directory.name))
@@ -296,9 +298,9 @@ class TestTransport(unittest.TestCase):
         self.addCleanup(store.db.close)
         self.assertEqual(store.settings["default_shell"], "sh")
 
-    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    @requires_display
     def test_terminal_resize(self):
-        from lchat import agent
+        from lantern import agent
 
         window, directory, wait_until = self.open_window()
         window.set_default_size(1600, 800)
@@ -323,9 +325,9 @@ class TestTransport(unittest.TestCase):
         wait_until(lambda: tabs.get_width() == initial and window.split.get_show_sidebar())
         self.assertIsNone(window.store.settings["terminal_width"])
 
-    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    @requires_display
     def test_sidebar_with_terminal(self):
-        from lchat import agent
+        from lantern import agent
 
         window, directory, wait_until = self.open_window()
         history = window.split
@@ -350,9 +352,9 @@ class TestTransport(unittest.TestCase):
         wait_until(lambda: not history.get_collapsed())
         self.assertTrue(history.get_show_sidebar())
 
-    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    @requires_display
     def test_history_menu(self):
-        from lchat.ui import Gtk
+        from lantern.ui import Gtk
 
         window, directory, wait_until = self.open_window()
         window.select_model("b:2")
@@ -416,11 +418,11 @@ class TestTransport(unittest.TestCase):
         self.assertIs(window.chat, active)
         self.assertEqual(window.composer.value(), "Keep this draft")
 
-    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    @requires_display
     def test_thinking_controls(self):
-        from lchat import dialogs
-        from lchat.conversation import Answer
-        from lchat.ui import Adw, Gtk
+        from lantern import dialogs
+        from lantern.conversation import Answer
+        from lantern.ui import Adw, Gtk
 
         window, directory, wait_until = self.open_window()
         window.select_model("b:2")
@@ -517,7 +519,7 @@ class TestTransport(unittest.TestCase):
         self.assertTrue(answer.wait.get_visible())
         self.assertIs(answer.wait.get_first_child(), spinner)
 
-    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    @requires_display
     def test_context_usage(self):
         window, _, wait_until = self.open_window()
         composer = window.composer
@@ -556,10 +558,10 @@ class TestTransport(unittest.TestCase):
         self.assertEqual(composer.context_bar.get_fraction(), 65 / 4096)
         self.assertTrue(composer.context_bar.get_visible())
 
-    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    @requires_display
     def test_agent_timeline(self):
-        from lchat.conversation import Answer
-        from lchat.ui import Gtk
+        from lantern.conversation import Answer
+        from lantern.ui import Gtk
 
         def labels(parent):
             return [w.get_text() for w in widgets(parent) if isinstance(w, Gtk.Label)]
@@ -672,10 +674,10 @@ class TestTransport(unittest.TestCase):
         for secret in ("first thought", "private file contents", "workspace_key"):
             self.assertNotIn(secret, str(history))
 
-    @unittest.skipUnless(os.environ.get("LCHAT_TEST_UI"), "Требуется графический сеанс")
+    @requires_display
     def test_chat_window(self):
-        from lchat import agent, dialogs
-        from lchat.ui import Adw, Gdk, Gtk
+        from lantern import agent, dialogs
+        from lantern.ui import Adw, Gdk, Gtk
 
         window, directory, wait_until = self.open_window()
         self.assertEqual(window.accent, "purple")
@@ -1079,7 +1081,7 @@ class TestStore(unittest.TestCase):
             store.db.close()
 
     def test_language_and_export(self):
-        from lchat.i18n import DEFAULT_LANGUAGE, set_language, tr
+        from lantern.i18n import DEFAULT_LANGUAGE, set_language, tr
         self.addCleanup(set_language, DEFAULT_LANGUAGE)
         with tempfile.TemporaryDirectory() as directory:
             store = Store(directory)

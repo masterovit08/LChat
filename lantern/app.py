@@ -5,10 +5,10 @@ from datetime import datetime, date
 from pathlib import Path
 
 from .i18n import set_language, tr
-from . import APP_ID, agent, dialogs, ollama, timeline
+from . import APP_ID, APP_NAME, agent, dialogs, ollama, timeline
 from .conversation import Answer, Composer, approval_card, question, welcome
 from .store import Store, export_markdown
-from .ui import (ACCENTS, Adw, CENTER, Gdk, Gio, GLib, GObject, Gtk, button, clear, column, icon,
+from .ui import (ACCENTS, ART, Adw, CENTER, Gdk, Gio, GLib, GObject, Gtk, button, clear, column, icon,
                  label, row, scroll, truncated)
 
 
@@ -94,7 +94,7 @@ class Job:
 
 class Window(Adw.ApplicationWindow):
     def __init__(self, app, directory=None):
-        super().__init__(application=app, title="LChat", default_width=1110, default_height=760,
+        super().__init__(application=app, title=APP_NAME, default_width=1110, default_height=760,
                          width_request=360, height_request=450)
         self.store = Store(directory or Path(GLib.get_user_data_dir()) / APP_ID)
         set_language(self.store.settings["language"])
@@ -210,7 +210,7 @@ class Window(Adw.ApplicationWindow):
         header = Adw.HeaderBar(show_title=False)
         brand = row(9)
         brand.append(icon("logo", 32))
-        brand.append(label("LChat", "brand"))
+        brand.append(label(APP_NAME, "brand"))
         header.pack_start(brand)
         # At large scales the overlay can cover the entire window.
         hide = button("go-previous", tr("Скрыть историю чатов (F9)"), self.toggle_sidebar)
@@ -953,7 +953,7 @@ class Window(Adw.ApplicationWindow):
         dialog.present(self)
 
     def export(self, ident):
-        dialog = Gtk.FileDialog(title=tr("Экспорт в Markdown"), initial_name="LChat.md")
+        dialog = Gtk.FileDialog(title=tr("Экспорт в Markdown"), initial_name=f"{APP_NAME}.md")
         text = export_markdown(self.live_chat(ident) or self.store.load(ident))
 
         def save(dlg, result):
@@ -970,7 +970,7 @@ class Window(Adw.ApplicationWindow):
         dialog.save(self, None, save)
 
     def about(self):
-        Adw.AboutDialog(application_name="LChat", application_icon=APP_ID, version="0.1.0",
+        Adw.AboutDialog(application_name=APP_NAME, application_icon=APP_ID, version="0.1.0",
                         comments=tr("Чат с моделями Ollama")).present(self)
 
     def close_window(self, *_):
@@ -1007,6 +1007,8 @@ class Application(Adw.Application):
 
     def do_startup(self):
         Adw.Application.do_startup(self)
+        Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(str(ART))
+        Gtk.Window.set_default_icon_name(APP_ID)
         dpi = Gtk.Settings.get_default().props.gtk_xft_dpi
         self.desktop_dpi = dpi if dpi > 0 else 96 * 1024
         provider = Gtk.CssProvider()
@@ -1019,6 +1021,7 @@ class Application(Adw.Application):
 
 
 def main():
+    GLib.set_application_name(APP_NAME)
     return Application().run(sys.argv)
 
 

@@ -438,12 +438,27 @@ def approval_card(job, decide):
     return box
 
 
-def action_status(status):
-    # Existing chat records contain Russian status strings, including these prefixes.
-    for prefix in ("Выполнено замен: ", "Ошибка: "):
-        if status.startswith(prefix):
-            return tr(prefix) + tr(status[len(prefix):])
-    return tr(status)
+def action_summary(entry):
+    """Localize the status and the single expandable detail at display time."""
+    status = entry["status"]
+    if "reason" in entry:
+        return tr("Ошибка"), tr(entry["reason"]).format(*entry["details"])
+    if status.startswith("Ошибка: "):
+        return tr("Ошибка"), tr(status.removeprefix("Ошибка: "))
+    if status.startswith("Выполнено замен: "):  # Earlier chats included the count in the status.
+        return tr("Выполнено"), tr("Выполнено замен: ") + status.removeprefix("Выполнено замен: ")
+    status = tr(status)
+    if "command" in entry:
+        return status, entry["command"]
+    if "location" in entry:
+        return status, entry["location"]
+    for key, text in (("bytes", "Размер: {} Б"), ("item_count", "Показано элементов: {}"),
+                      ("replacements", "Количество замен: {}"), ("tab_count", "Вкладок: {}")):
+        if key in entry:
+            return status, tr(text).format(entry[key])
+    if entry["name"] == "terminal_tab" and entry.get("shell"):
+        return status, tr("Оболочка: {}").format(entry["shell"])
+    return status, None  # Older records may have no detail.
 
 
 def tool_title(entry):
@@ -461,18 +476,33 @@ def tool_title(entry):
     return f"{tr(agent.TOOLS[entry['name']][0])} · {entry['path']}"
 
 
-def tool_row(entry):
+def remember_expansion(widget, states, key, default=False):
+    def remember(widget, _):
+        states[key] = widget.get_expanded()
+
+    widget.set_expanded(states.get(key, default))
+    widget.connect("notify::expanded", remember)
+
+
+def tool_row(entry, states, index):
     line = row(9)
-    status = action_status(entry["status"])
-    if "reason" in entry:
-        status = tr("Ошибка: ") + tr(entry["reason"]).format(*entry["details"])
+    status, detail = action_summary(entry)
     failed = entry["status"].startswith("Ошибка")
     image = icon("dialog-warning" if failed else TOOL_ICONS[entry["name"]])
     image.add_css_class("error" if failed else "accent")
     line.append(image)
     line.append(label(f"{tool_title(entry)} — {status}", "tool-text", wrap=True,
-                      wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True))
-    return line
+                      wrap_mode=Pango.WrapMode.WORD_CHAR, hexpand=True, selectable=detail is None))
+    if detail is None:
+        return line
+    value = label(detail, "tool-detail", wrap=True, selectable=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
+    if "command" in entry or "location" in entry:
+        value.add_css_class("monospace")
+    if "command" in entry and (len(detail) > 400 or detail.count("\n") >= 6):
+        value = scroll(value, max_content_height=180, propagate_natural_height=True)
+    expander = Gtk.Expander(label_widget=line, child=value, css_classes=["tool-action"])
+    remember_expansion(expander, states, ("action", index))
+    return expander
 
 
 class ThinkingText(Markdown):
@@ -498,7 +528,7 @@ class Answer(Gtk.Box):
         self.active = active
         self.show_thinking = show_thinking
         self.expand_thinking = expand_thinking
-        self.reasoning_states = states if states is not None else {}
+        self.states = states if states is not None else {}
         self.flow = column(12)
         self.append(self.flow)
         self.rendered = 0
@@ -507,8 +537,8 @@ class Answer(Gtk.Box):
             # Ordinary replies and chats saved before event ordering was recorded.
             if message.get("actions"):
                 actions = column(6, css_classes=["tool-log"])
-                for entry in message["actions"]:
-                    actions.append(tool_row(entry))
+                for index, entry in enumerate(message["actions"]):
+                    actions.append(tool_row(entry, self.states, index))
                 self.flow.append(actions)
             if self.show_thinking:
                 self.add_thinking()
@@ -540,16 +570,9 @@ class Answer(Gtk.Box):
         self.append(actions)
 
     def add_thinking(self):
-        # Keep manual changes when the view is rebuilt at the end of generation.
-        states, index = self.reasoning_states, self.rendered
-
-        def remember(widget, _):
-            states[index] = widget.get_expanded()
-
         self.thinking = ThinkingText(self.active)
-        self.disclosure = Gtk.Expander(label=tr("Рассуждения"), child=self.thinking,
-                                       expanded=states.get(index, self.expand_thinking))
-        self.disclosure.connect("notify::expanded", remember)
+        self.disclosure = Gtk.Expander(label=tr("Рассуждения"), child=self.thinking)
+        remember_expansion(self.disclosure, self.states, ("thinking", self.rendered), self.expand_thinking)
         self.flow.append(self.disclosure)
 
     def show_tool(self, entry):
@@ -577,7 +600,8 @@ class Answer(Gtk.Box):
                 if self.last_kind != "action":
                     self.actions = column(6, css_classes=["tool-log"])
                     self.flow.append(self.actions)
-                self.actions.append(tool_row(message["actions"][step["index"]]))
+                index = step["index"]
+                self.actions.append(tool_row(message["actions"][index], self.states, index))
             elif kind == "question":
                 if self.active and "answer" not in step:
                     break  # The interactive card shows the question until it is answered.

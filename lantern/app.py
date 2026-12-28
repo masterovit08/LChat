@@ -688,7 +688,7 @@ class Window(Adw.ApplicationWindow):
 
     def show_chat(self, chat):
         self.chat = chat
-        self.reasoning_states = {}
+        self.disclosure_states = {}
         self.model = chat["model"]
         self.pending_workspace = None
         self.workspace = self.jobs[chat["id"]].workspace if self.busy else None
@@ -718,7 +718,7 @@ class Window(Adw.ApplicationWindow):
                     self.answer = Answer(msg, self.busy and last, self.retry if last else None,
                                          show_thinking=self.store.settings["show_thinking"],
                                          expand_thinking=self.store.settings["expand_thinking"],
-                                         states=self.reasoning_states.setdefault(i, {}))
+                                         states=self.disclosure_states.setdefault(i, {}))
                     self.messages.append(self.answer)
             if self.busy:
                 self.show_job(self.jobs[self.chat["id"]])
@@ -788,7 +788,7 @@ class Window(Adw.ApplicationWindow):
             question.pop("workspace_key", None)
             question.pop("workspace_name", None)
         # A retry or edit replaces the old reply at the same position.
-        self.reasoning_states.pop(len(self.chat["messages"]), None)
+        self.disclosure_states.pop(len(self.chat["messages"]), None)
         self.chat["messages"].append({"role": "assistant", "model": self.model,
                                       "content": "", "thinking": "", "stopped": True})
         if workspace:

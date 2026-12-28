@@ -640,7 +640,10 @@ def preferences(window):
         expanded = expand.get_selected() == 0
         display_changed = show.get_active() != settings["show_thinking"] or expanded != settings["expand_thinking"]
         if expanded != settings["expand_thinking"]:
-            window.reasoning_states.clear()
+            for states in window.disclosure_states.values():
+                for key in list(states):
+                    if key[0] == "thinking":
+                        del states[key]
         window.store.preferences(theme=theme.get_selected(), accent=window.accent, language=code,
                                  ui_scale=UI_SCALES[scale.get_selected()],
                                  default_shell=default_shell.get_selected_item().get_string(),

@@ -56,7 +56,7 @@ CONFIRMATIONS = {
 
 
 def needs_confirmation(mode, name, args, *, shell_name="Bash"):
-    if name == "terminal_tab" and args["action"] == "new":
+    if name == "terminal_tab" and args["action"] in ("new", "read"):
         return False
     if mode == "files":
         if name == "terminal_tab":
@@ -519,6 +519,38 @@ class Report:
     def __init__(self, name, status, **fields):
         self.entry = {"name": name, "status": status, **fields}
 
+    @classmethod
+    def for_action(cls, request, status, result, workspace):
+        """Keep one useful detail without storing file bodies, edits or terminal output."""
+        name, args = request.name, request.args
+        if name in FILE_TOOLS:
+            fields = {"path": args["path"]}
+            if "entries" in result:
+                fields["item_count"] = len(result["entries"])
+            elif "content" in result:
+                fields["bytes"] = len(result["content"].encode())
+            elif result.get("created"):
+                fields["bytes"] = len(args["content"].encode())
+            elif "replacements" in result:
+                fields["replacements"] = result["replacements"]
+            elif not status.startswith("Ошибка"):
+                fields["location"] = workspace.display_path(args["path"])
+        else:
+            fields = {"tab_id": result.get("tab_id", args.get("tab_id"))}
+            if shell_name := result.get("shell") or request.shell_name:
+                fields["shell"] = shell_name
+            if name == "run_command":
+                fields["command"] = args["command"]
+            else:
+                fields["action"] = args["action"]
+                if "tabs" in result:
+                    fields["tab_count"] = len(result["tabs"])
+                elif args["action"] == "read" and "error" not in result:
+                    fields["bytes"] = len(result.get("output", "").encode())
+                elif "shell" not in fields:
+                    fields["location"] = workspace.display_path()
+        return cls(name, status, **fields)
+
 
 class Progress:
     def __init__(self, text):
@@ -671,20 +703,11 @@ def run(stream, server, body, workspace, emit, session=None):
                 try:
                     result = workspace.execute(call)
                     status = "Выполнено"
-                    if request.name == "edit_file":
-                        status = f"Выполнено замен: {result['replacements']}"
                 except (ValueError, OSError) as exc:
                     reason = (exc.strerror or "Ошибка доступа к файлу") if isinstance(exc, OSError) else str(exc)
                     result = {"error": reason}
                     status = "Ошибка: " + reason
-            report = Report(request.name, status, path=request.args.get("path", ""))
-            if request.name in SHELL_TOOLS:
-                report.entry["tab_id"] = result.get("tab_id", request.args.get("tab_id"))
-                if shell_name := result.get("shell") or request.shell_name:
-                    report.entry["shell"] = shell_name
-                if request.name == "terminal_tab":
-                    report.entry["action"] = request.args["action"]
-            emit(report)
+            emit(Report.for_action(request, status, result, workspace))
             messages.append({"role": "tool", "tool_name": request.name,
                              "content": json.dumps(result, ensure_ascii=False)})
         # Bound failed correction loops without limiting useful tool calls.

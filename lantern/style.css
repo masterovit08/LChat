@@ -100,6 +100,9 @@ button.swatch:checked { box-shadow: inset 0 0 0 2px rgba(0,0,0,.2); }
   padding: 16px;
 }
 .tool-log { background: var(--panel); border-radius: 10px; padding: 9px 12px; }
+.tool-action > title { border-radius: 6px; }
+.tool-action > title:hover { background: var(--line); }
+.tool-detail { margin: 4px 0 4px 20px; padding: 7px 10px; border-radius: 7px; background: var(--view-bg-color); }
 .tool-preview { background: var(--window-bg-color); padding: 10px; border-radius: 9px; }
 .terminal-pane {
   --window-bg-color: black;

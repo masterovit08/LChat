@@ -55,13 +55,15 @@ Lantern adds `prompt_eval_count` and `eval_count` from the same request. The bar
 
 ### Following an agent session
 
-The [session](screenshots/agent-question.png) shows short updates, collapsible reasoning, tool actions and questions in the order they happen. Tool names and results use the same text size as chat messages. The model decides when to share a plan, report a finding or ask a question. Models that send tool calls without accompanying text can use `report_progress` for a short update.
+The [session](screenshots/agent-question.png) shows short updates, collapsible reasoning, tool actions and questions in the order they happen. The model decides when to share a plan, report a finding or ask a question. Models that send tool calls without accompanying text can use `report_progress` for a short update.
+
+Click an action to reveal one detail, such as the [exact command](screenshots/agent-terminal.png), the size of a file or the number of replacements. Click again to collapse it. Older chats may lack these details.
 
 When the agent calls `ask_user`, it pauses. Choose a suggested answer, type your own in the question card and press `Enter`, or click **Skip**. The agent resumes in the same session. Answering a question never grants permission to run a command or change a file. Questions still wait for you when approvals are set to **Never**.
 
 New sessions keep their order when you reopen the chat. Questions and replies are included in conversation history and Markdown exports. Older chats retain their grouped action logs.
 
-If the model sends invalid arguments to an enabled tool, Lantern skips that call and tells the model how to correct it. The chat log shows the tool name and reason, such as `run_command — Error: tab_id must be a positive integer without quotes.` The error entry omits argument values. A corrected call goes through the usual checks and approvals. Lantern stops after three consecutive responses containing only invalid calls. Valid actions have no fixed count limit.
+If the model sends invalid arguments to an enabled tool, Lantern skips that call and tells the model how to correct it. Expand the failed action to see the reason. The error entry omits invalid argument values. A corrected call goes through the usual checks and approvals. Lantern stops after three consecutive responses containing only invalid calls. Valid actions have no fixed count limit.
 
 ### All storage
 
@@ -73,13 +75,13 @@ The Flatpak build uses its existing host process permission to run a fixed helpe
 
 ### Approvals
 
-Open **Agent → Ask for approval** after choosing a workspace. The policy applies to the current workspace and model. Each new workspace starts with **Every action**. Creating an empty agent tab never needs approval. It returns only the tab number.
+Open **Agent → Ask for approval** after choosing a workspace. The policy applies to the current workspace and model. Each new workspace starts with **Every action**. With terminal tools enabled, creating an empty agent tab and reading the output of an agent command never require approval. The agent can only read its own output in the same chat, server, model and workspace.
 
 | Policy | When Lantern asks for approval |
 | --- | --- |
-| Every action | Before each file or terminal operation except creating an empty tab. This is the default. |
+| Every action | Before each file operation, running a command, listing tabs or sending `Ctrl+C`. This is the default. |
 | File writes and deletions | Before creating, editing or deleting a file, sending `Ctrl+C` or running an unrecognized shell command. Listing folders or agent tabs, reading files or agent output, and simple commands such as `ls`, `cat` and `pwd` run automatically. Compound commands and redirections require approval. Outside Bash, quoted arguments and wildcard patterns also require approval. |
-| Terminal commands only | Before running a command, listing tabs, reading output or sending `Ctrl+C`. Enabled file tools run automatically. |
+| Terminal commands only | Before running a command, listing tabs or sending `Ctrl+C`. Enabled file tools run automatically. |
 | Never | Enabled tools run immediately and send their results to the model. |
 
 Changing the policy does not enable any tools. **Terminal commands can perform file operations even when the corresponding file tools are disabled.**
@@ -94,7 +96,7 @@ In folder mode, the approval card shows the workspace name and relative path, su
 - **Create files** never overwrites an existing file. **Delete files** permanently removes one file per call.
 - A single `edit_file` call can propose [several edits to one file](screenshots/edit-preview.png). The preview marks removals with `−` and additions with `+`. For repeated text, the agent can select a particular occurrence or replace every match. Lantern checks each edit against the original text. If a match is missing, ambiguous or overlaps another edit, the file stays unchanged and the agent receives the failing edit number.
 
-The model receives file contents on reads, names on directory listings, and operation results on writes. Lantern does not automatically replay raw tool results in later requests. Saved chats include operation names, file paths (absolute in **All storage**), tab numbers, statuses and model replies, which may quote file data.
+The model receives file contents on reads, names on directory listings, and operation results on writes. Lantern does not automatically replay raw tool results in later requests. Saved chats include operation names, file paths (absolute in **All storage**), tab numbers, statuses and model replies, which may quote file data. **Command text is saved in local chat history, including commands you deny.** Avoid putting secrets in commands. Action details omit file contents and terminal output.
 
 ### Workspace context
 

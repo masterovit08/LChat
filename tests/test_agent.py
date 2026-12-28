@@ -348,6 +348,7 @@ class TestAgent(unittest.TestCase):
         self.assertEqual(second["output"], "second\n")
         third = turn("terminal_tab", action="new")
         listing = turn("terminal_tab", action="list")
+        self.assertEqual([e.entry for e in events if isinstance(e, agent.Report)][-1]["tab_count"], 3)
         self.assertNotIn("selected", listing)
         self.assertEqual(len(listing["tabs"]), 3)
         self.assertEqual(turn("run_command", command="echo reused", tab_id=empty["tab_id"])["tab_id"], second["tab_id"])
@@ -361,6 +362,9 @@ class TestAgent(unittest.TestCase):
         self.assertIn("error", other.control({"action": "read", "tab_id": ident}, threading.Event()))
         self.assertIn("error", other.run({"command": "touch wrong", **empty}, threading.Event()))
         stopped = turn("terminal_tab", action="send_keys", tab_id=ident, keys="Ctrl+C")
+        report = [e.entry for e in events if isinstance(e, agent.Report)][-1]
+        self.assertEqual(report["shell"], "Bash")
+        self.assertNotIn("interrupted", str(report))
         self.assertFalse(stopped["running"])
         self.assertEqual(stopped["output"], "ready\ninterrupted\n")
         self.assertEqual(stopped["exit_code"], 42)
@@ -467,6 +471,32 @@ class TestAgent(unittest.TestCase):
         self.assertTrue(session.tabs[tab["tab_id"]].done.is_set())
         self.assertTrue(any(isinstance(e, agent.CommandEvent) and e.created for e in events))
 
+    def test_tab_read_never_prompts_or_exposes_output_in_history(self):
+        for mode in agent.CONFIRMATIONS:
+            with self.subTest(mode=mode):
+                workspace = agent.Workspace(self.root, enabled={"run_command"}, confirmation=mode)
+                events = []
+                session = agent.Session(workspace, events.append)
+                self.addCleanup(session.cancel)
+                tab = session.control({"action": "new"}, threading.Event())
+                session.tabs[tab["tab_id"]].result = {"output": "приватно", "exit_code": 0}
+                args = {"action": "read", "tab_id": tab["tab_id"], "wait_seconds": 1}
+                read = {"function": {"name": "terminal_tab", "arguments": args}}
+                stream = FakeStream([{"tool_calls": [read]}], [{"content": "Done"}])
+
+                def emit(event):
+                    self.assertNotIsInstance(event, agent.Approval)
+                    events.append(event)
+
+                agent.run(stream, "", self.body, workspace, emit, session)
+                result = json.loads(stream.requests[-1]["messages"][-1]["content"])
+                self.assertEqual(result["output"], "приватно")
+                report, = [e.entry for e in events if isinstance(e, agent.Report)]
+                self.assertEqual(report["bytes"], len("приватно".encode()))
+                self.assertNotIn("приватно", str(report))
+                self.assertEqual(agent.needs_confirmation(mode, "terminal_tab", {"action": "list"}),
+                                 mode in ("always", "commands"))
+
     def test_ctrl_c_does_not_force_kill_or_interrupt_manual_input(self):
         session = agent.Session(self.workspace, lambda _: None)
         self.addCleanup(session.cancel)
@@ -551,7 +581,7 @@ class TestAgent(unittest.TestCase):
             self.assertEqual((self.root / path).exists(), execute)
             self.assertEqual("private output" in str(stream.requests), execute)
             self.assertNotIn("private output", str(reports))
-            self.assertNotIn("cat note", str(reports))
+            self.assertEqual(reports[0]["command"], args["command"])
 
     def test_selected_tools_only(self):
         limited = agent.Workspace(self.root, enabled={"list_directory", "read_file"})
@@ -595,6 +625,14 @@ class TestAgent(unittest.TestCase):
                 agent.run(stream, "", self.body, workspace, emit, session)
                 self.assertEqual(approvals, [calls[i]["function"]["name"] for i in expected])
                 self.assertEqual(len(reports), len(calls))
+                self.assertEqual(reports[0]["item_count"], 0)
+                self.assertEqual(reports[1]["bytes"], 3)
+                self.assertEqual(reports[2]["bytes"], 3)
+                self.assertEqual(reports[3]["replacements"], 1)
+                self.assertEqual(reports[4]["replacements"], 1)
+                self.assertEqual(reports[5]["command"], "cat .gitignore")
+                self.assertEqual(reports[6]["location"], "project/.gitignore")
+                self.assertNotIn("three", str(reports))
                 self.assertEqual(json.loads(stream.requests[-1]["messages"][-2]["content"])["output"], "three")
                 self.assertFalse((self.root / ".gitignore").exists())
 

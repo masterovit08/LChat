@@ -657,12 +657,39 @@ class TestTransport(unittest.TestCase):
         self.assertTrue(composer.context_bar.get_visible())
 
     @requires_display
+    def test_command_details_are_plain_text_and_stay_local(self):
+        from lantern.conversation import Answer
+        from lantern.ui import Gtk
+
+        window, _, _ = self.open_window()
+        command = "printf '%s' '<b>&</b>'\n" * 25
+        old = {"name": "run_command", "status": "Выполнено", "tab_id": 7}
+        message = {"role": "assistant", "model": "a:1", "content": "Done",
+                   "actions": [old, {**old, "command": command}]}
+        answer = Answer(message, False, None, show_thinking=False)
+        action, = [w for w in widgets(answer) if w.has_css_class("tool-action")]
+        self.assertFalse(action.get_expanded())
+        action.set_expanded(True)
+        detail, = [w for w in widgets(action) if w.has_css_class("tool-detail")]
+        self.assertIsInstance(detail, Gtk.Label)
+        self.assertEqual(detail.get_text(), command)
+        self.assertTrue(detail.get_selectable())
+        self.assertNotIn("printf", export_markdown({"title": "Test", "messages": [message]}))
+        self.assertNotIn("printf", str(ollama.payload("a:1", [message], window.store.settings)))
+
+    @requires_display
     def test_agent_timeline(self):
         from lantern.conversation import Answer
         from lantern.ui import Gtk
 
         def labels(parent):
             return [w.get_text() for w in widgets(parent) if isinstance(w, Gtk.Label)]
+
+        def actions(parent):
+            return [w for w in widgets(parent) if w.has_css_class("tool-action")]
+
+        def thoughts(parent):
+            return [w for w in widgets(parent) if isinstance(w, Gtk.Expander) and not w.has_css_class("tool-action")]
 
         def response(*messages, prompt=100):
             final = {"done": True, "prompt_eval_count": prompt, "eval_count": 10}
@@ -713,6 +740,10 @@ class TestTransport(unittest.TestCase):
         first = window.answer.disclosure
         self.assertTrue(first.get_expanded())
         first.set_expanded(False)
+        listing, = actions(window.answer.flow)
+        self.assertFalse(listing.get_expanded())
+        listing.set_expanded(True)
+        self.assertIn("Показано элементов:", listing.get_child().get_text())
         entry.emit("activate")
         wait_until(lambda: job.pending)
         self.assertFalse(first.get_expanded())
@@ -726,8 +757,8 @@ class TestTransport(unittest.TestCase):
         self.assertEqual(window.composer.context_label.get_text(), "Контекст: 310 ток.")
         self.assertEqual(json.loads(self.httpd.body["messages"][-1]["content"]), {"answer": "English"})
         self.assertIs(self.httpd.body["think"], True)
-        self.assertEqual([w.get_expanded() for w in widgets(window.answer.flow) if isinstance(w, Gtk.Expander)],
-                         [False, True])
+        self.assertEqual([w.get_expanded() for w in thoughts(window.answer.flow)], [False, True])
+        self.assertEqual([w.get_expanded() for w in actions(window.answer.flow)], [True, False])
         window.open_chat(ident)
         saved = window.chat["messages"][-1]
         self.assertEqual([s["kind"] for s in saved["steps"]],
@@ -741,7 +772,12 @@ class TestTransport(unittest.TestCase):
                    "Which format?", "Custom format", "Прочитать файл · notes — Выполнено",
                    "Checking the format.", "Which language?", "English", "Finished"]
         self.assertEqual([s for s in text if s in ordered], ordered)
-        expanders = [w for w in widgets(flow) if isinstance(w, Gtk.Expander)]
+        expanders = thoughts(flow)
+        listing, read = actions(flow)
+        self.assertFalse(listing.get_expanded() or read.get_expanded())
+        read.set_expanded(True)
+        self.assertEqual(read.get_child().get_text(), "Размер: 21 Б")
+        self.assertTrue(read.get_child().get_selectable())
         self.assertIn("first thought", text)
         self.assertEqual(len(expanders), 2)
         self.assertTrue(all(w.get_expanded() and w.get_child().has_css_class("thinking-text") for w in expanders))
@@ -753,7 +789,8 @@ class TestTransport(unittest.TestCase):
         self.assertTrue(previous.thinking.has_css_class("thinking-text"))
         self.assertIn("Прочитать файл · notes — Выполнено", labels(previous))
         hidden = Answer(saved, False, None, show_thinking=False)
-        self.assertFalse(any(isinstance(w, Gtk.Expander) for w in widgets(hidden)))
+        self.assertFalse(thoughts(hidden))
+        self.assertEqual(len(actions(hidden)), 2)
         self.assertEqual([s for s in labels(hidden) if s in ordered], ordered)
         collapsed = Answer(saved, False, None, expand_thinking=False)
         self.assertFalse(any(w.get_expanded() for w in widgets(collapsed) if isinstance(w, Gtk.Expander)))
@@ -1016,6 +1053,13 @@ class TestTransport(unittest.TestCase):
         self.assertNotIn("hidden-value", str(saved))
         self.assertNotIn("error", saved)
         self.assertEqual(saved["actions"][-1]["status"], "Выполнено")
+        self.assertEqual(saved["actions"][-1]["command"], "cat result.txt")
+        new_tab, invalid, command = [w for w in widgets(window.answer.flow) if w.has_css_class("tool-action")]
+        self.assertEqual(new_tab.get_child().get_text(), "Оболочка: sh")
+        self.assertFalse(command.get_expanded())
+        command.set_expanded(True)
+        self.assertEqual(command.get_child().get_text(), "cat result.txt")
+        self.assertFalse(invalid.get_expanded())
         self.assertNotIn("approved", str(saved))
         self.httpd.reply = (
             b'{"message":{"tool_calls":[{"function":{"name":"edit_file","arguments":'
@@ -1117,8 +1161,11 @@ class TestTransport(unittest.TestCase):
             self.assertTrue(screen(terminal).endswith("test> ls"))
             self.assertEqual(window.chat["id"], ident)
             labels = [w.get_text() for w in widgets(window.messages) if isinstance(w, Gtk.Label)]
-            self.assertIn("run_command — " + ("Error: tab_id must be a positive integer without quotes." if index
-                          else "Ошибка: tab_id должен быть целым числом от 1 без кавычек."), labels)
+            self.assertIn("run_command — " + ("Failed" if index else "Ошибка"), labels)
+            invalid = next(w for w in widgets(window.messages) if w.has_css_class("tool-action")
+                           and "tab_id" in w.get_child().get_text())
+            self.assertEqual(invalid.get_child().get_text(), "tab_id must be a positive integer without quotes." if index
+                             else "tab_id должен быть целым числом от 1 без кавычек.")
             if index == 1:
                 self.assertIn("12 tokens  ·  7.5 tokens/s", labels)
                 self.assertIn(f"sh command · #{tab_id} — Completed", labels)

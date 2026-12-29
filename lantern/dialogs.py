@@ -582,6 +582,8 @@ def preferences(window):
     theme.set_selected(settings["theme"])
     look.add(theme)
     look.add(Adw.PreferencesRow(child=accent_picker(window), activatable=False, selectable=False))
+    animations = Adw.SwitchRow(title=tr("Анимация отправки сообщений"), active=settings["send_animations"])
+    look.add(animations)
     dialog.connect("closed", lambda _: window.set_accent(settings["accent"]))
     dialog.connect("closed", lambda _: window.set_ui_scale(settings["ui_scale"]))
     body.append(look)
@@ -645,11 +647,15 @@ def preferences(window):
                     if key[0] == "thinking":
                         del states[key]
         window.store.preferences(theme=theme.get_selected(), accent=window.accent, language=code,
-                                 ui_scale=UI_SCALES[scale.get_selected()],
+                                 ui_scale=UI_SCALES[scale.get_selected()], send_animations=animations.get_active(),
                                  default_shell=default_shell.get_selected_item().get_string(),
                                  show_thinking=show.get_active(), expand_thinking=expanded,
                                  system=buf.get_text(*buf.get_bounds(), False),
                                  temperature=round(temp.get_value(), 2), context=sizes[context.get_selected()])
+        if not settings["send_animations"] and window.motion.active:
+            window.motion.stop()
+            window.bottom()
+        window.update_lamp()
         window.update_theme()
         dialog.close()
         if changed:

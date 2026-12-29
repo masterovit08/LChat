@@ -67,6 +67,7 @@ EN = {
     "Светлая": "Light",
     "Тёмная": "Dark",
     "Акцентный цвет": "Accent color",
+    "Анимация отправки сообщений": "Animate sending messages",
     "Синий": "Blue",
     "Бирюзовый": "Teal",
     "Зелёный": "Green",

@@ -56,7 +56,7 @@ def welcome(window):
                                  css_classes=["suggested-action", "pill"], margin_top=22)
             connect.connect("clicked", lambda _: window.show_servers())
             box.append(connect)
-    return box
+    return box, lamp
 
 
 class Composer(Gtk.Box):
@@ -288,6 +288,7 @@ def question(message, edit):
     if message["content"]:
         box.append(label(message["content"], "question-text", wrap=True,
                          wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True, max_width_chars=60))
+    box.prompt_anchor = box.get_last_child() if message["content"] else box.get_first_child()
     tools = row(2, halign=END)
     if edit:
         tools.append(button("document-edit", tr("Изменить запрос"), edit, "flat", "compact"))
@@ -522,7 +523,10 @@ class Answer(Gtk.Box):
     def __init__(self, message, active, retry, *, show_thinking=True, expand_thinking=True, states=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         head = row(9)
-        head.append(icon("logo", 30))
+        self.lamp = Gtk.Overlay(child=icon("logo", 30), valign=CENTER)
+        if active:
+            self.lamp.add_overlay(Gtk.Box(css_classes=["lamp-glow"], can_target=False))
+        head.append(self.lamp)
         head.append(truncated(message["model"], "heading"))
         self.append(head)
         self.active = active

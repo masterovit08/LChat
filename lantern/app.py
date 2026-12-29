@@ -7,6 +7,7 @@ from pathlib import Path
 from .i18n import set_language, tr
 from . import APP_ID, APP_NAME, agent, dialogs, ollama, timeline
 from .conversation import Answer, Composer, approval_card, question, welcome
+from .motion import SendOverlay
 from .store import Store, export_markdown
 from .ui import (ACCENTS, ART, Adw, CENTER, Gdk, Gio, GLib, GObject, Gtk, button, clear, column, icon,
                  label, row, scroll, truncated)
@@ -306,7 +307,8 @@ class Window(Adw.ApplicationWindow):
         bottom.append(self.edit_bar)
         bottom.append(self.composer)
         box.append(chat_column(bottom))
-        view.set_content(box)
+        self.motion = SendOverlay(box, self.scroller)
+        view.set_content(self.motion)
         content = Adw.BreakpointBin(child=view, width_request=320, height_request=400)
         for condition, minimum, maximum in (("max-height: 560px", 32, 120),
                                              ("min-height: 900px", 64, 260)):
@@ -586,7 +588,7 @@ class Window(Adw.ApplicationWindow):
         self.composer.update()
         if self.chat and not self.chat["messages"]:
             clear(self.page)
-            intro = welcome(self)
+            intro, self.lamp = welcome(self)
             intro.set_vexpand(True)
             self.page.append(intro)
         self.banner.set_title(tr("Выберите доступную модель") if self.models else tr(self.status))
@@ -687,6 +689,7 @@ class Window(Adw.ApplicationWindow):
         self.show_chat(job.chat if job else self.store.load(chat_id))
 
     def show_chat(self, chat):
+        self.motion.stop()
         self.chat = chat
         self.disclosure_states = {}
         self.model = chat["model"]
@@ -713,13 +716,19 @@ class Window(Adw.ApplicationWindow):
                 last = i == len(messages) - 1
                 if msg["role"] == "user":
                     can_edit = not self.busy and i >= len(messages) - 2
-                    self.messages.append(question(msg, self.edit if can_edit else None))
+                    bubble = question(msg, self.edit if can_edit else None)
+                    if self.motion.draft and i == len(messages) - 2:
+                        bubble = self.motion.place(bubble)
+                    self.messages.append(bubble)
                 else:
                     self.answer = Answer(msg, self.busy and last, self.retry if last else None,
                                          show_thinking=self.store.settings["show_thinking"],
                                          expand_thinking=self.store.settings["expand_thinking"],
                                          states=self.disclosure_states.setdefault(i, {}))
+                    if last and self.motion.lamp:
+                        self.motion.aim_at(self.answer.lamp)
                     self.messages.append(self.answer)
+            self.motion.reveal_reply()
             if self.busy:
                 self.show_job(self.jobs[self.chat["id"]])
         self.connection_ui()
@@ -727,16 +736,22 @@ class Window(Adw.ApplicationWindow):
         self.history()
 
     def size_changed(self, *_):
-        if self.follow:
+        if self.follow and not self.motion.active:
             # GtkViewport completes its allocation after the adjustment changes.
             GLib.idle_add(self.bottom)
 
     def bottom(self):
+        if self.motion.active:
+            return
         adj = self.adjustment
         # A tall welcome page should start at its heading, not its last prompt.
         adj.set_value(max(0, adj.get_upper() - adj.get_page_size()) if self.chat and self.chat["messages"] else 0)
 
     def position_changed(self, adj):
+        if self.motion.active:
+            if self.motion.scrolling or adj.get_value() >= adj.get_upper() - adj.get_page_size():
+                return
+            self.motion.stop()
         self.follow = adj.get_upper() - adj.get_page_size() - adj.get_value() < 65
         self.jump.set_visible(not self.follow and bool(self.chat and self.chat["messages"]))
 
@@ -745,6 +760,9 @@ class Window(Adw.ApplicationWindow):
         files = self.composer.files
         if self.busy or self.pending_workspace or self.model not in self.models or not (text or files):
             return
+        if self.store.settings["send_animations"]:
+            self.motion.begin(self.composer, self.lamp if not self.chat["messages"] else None)
+        self.jump.set_visible(False)
         if self.editing:
             self.chat["messages"] = self.chat["messages"][:-2]
         if not self.chat["messages"]:
@@ -773,6 +791,7 @@ class Window(Adw.ApplicationWindow):
             return
         if self.editing:
             self.cancel_edit()
+        self.motion.stop()
         self.chat["messages"].pop()
         self.generate()
 
@@ -810,7 +829,8 @@ class Window(Adw.ApplicationWindow):
         self.jobs[self.chat["id"]] = job
         self.follow = True
         self.render()
-        GLib.idle_add(self.bottom)
+        if not self.motion.active:
+            GLib.idle_add(self.bottom)
         threading.Thread(target=job.run, daemon=True).start()
         GLib.timeout_add(110, self.tick, job)
 
@@ -868,10 +888,27 @@ class Window(Adw.ApplicationWindow):
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def update_lamp(self):
+        if not self.busy:
+            return
+        job = self.jobs[self.chat["id"]]
+        message = self.chat["messages"][-1]
+        if "steps" in message:
+            thinking = self.answer.last_kind == "thinking"
+        else:
+            thinking = message.get("thinking") and not message["content"]
+        if (thinking and not job.pending and not job.running_tool and self.store.settings["send_animations"]
+                and self.get_settings().props.gtk_enable_animations):
+            self.answer.lamp.add_css_class("reasoning")
+        else:
+            self.answer.lamp.remove_css_class("reasoning")
+
     def show_job(self, job):
+        self.update_lamp()
         if job.pending:
             self.answer.wait.set_visible(False)
             self.messages.append(approval_card(job, self.decide))
+            self.motion.reveal_reply()
         elif job.running_tool:
             self.answer.show_tool(job.running_tool)
 

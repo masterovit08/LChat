@@ -214,6 +214,174 @@ class TestTransport(unittest.TestCase):
         return window, directory, wait_until
 
     @requires_display
+    def test_send_motion_and_scroll(self):
+        window, _, wait_until = self.open_window()
+        settings = window.get_settings().props
+        self.addCleanup(setattr, settings, "gtk_enable_animations", settings.gtk_enable_animations)
+        settings.gtk_enable_animations = True
+        wait_until(lambda: window.lamp.get_mapped() and window.lamp.get_width() > 0)
+        motion = window.motion
+        window.send()
+        self.assertFalse(motion.active)
+        window.composer.insert("Первый вопрос")
+        window.send()
+        self.assertTrue(window.busy)
+        self.assertTrue(motion.active)
+        self.assertIsNotNone(motion.intro)
+        self.assertIsNotNone(motion.lamp)
+        self.assertIs(motion.destination, window.answer.lamp)
+        self.assertTrue(window.answer.lamp.has_css_class("lamp-flying"))
+        self.assertEqual(motion.slot.get_opacity(), 0)
+        self.assertEqual(window.composer.value(), "")
+        wait_until(lambda: not motion.active and not window.busy)
+        self.assertIsNone(motion.intro)
+        self.assertIsNone(motion.lamp)
+        self.assertIsNone(motion.destination)
+        self.assertFalse(window.answer.lamp.has_css_class("lamp-flying"))
+        self.assertIsNone(motion.draft)
+        self.assertEqual(window.answer.get_opacity(), 1)
+        self.assertTrue(window.answer.get_can_target())
+        self.assertEqual(window.composer.placeholder.get_opacity(), 1)
+
+        # A quick reply rebuilds the view and changes the scroll target mid-flight.
+        adj = window.adjustment
+        values = []
+        adj.connect("value-changed", lambda a: values.append(a.get_value()))
+        window.composer.insert("Следующий вопрос\n" * 42)
+        window.send()
+        self.assertTrue(motion.active)
+        self.assertIsNone(motion.intro)
+        wait_until(lambda: not motion.active and not window.busy)
+        bottom = adj.get_upper() - adj.get_page_size()
+        self.assertGreater(bottom, 0)
+        self.assertTrue(any(0 < value < bottom for value in values))
+        self.assertAlmostEqual(adj.get_value(), bottom, delta=1)
+        self.assertTrue(window.follow)
+        self.assertFalse(window.jump.get_visible())
+
+        # The user's scroll takes priority over automatic following.
+        window.composer.insert("Ещё один вопрос")
+        window.send()
+        adj.set_value(0)
+        self.assertFalse(motion.active)
+        self.assertFalse(window.follow)
+        wait_until(lambda: not window.busy)
+        self.assertEqual(adj.get_value(), 0)
+
+    @requires_display
+    def test_reasoning_lamp(self):
+        window, _, wait_until = self.open_window()
+        settings = window.get_settings().props
+        self.addCleanup(setattr, settings, "gtk_enable_animations", settings.gtk_enable_animations)
+        settings.gtk_enable_animations = True
+        # Feed the stream one phase at a time, independently of frame timing.
+        self.enterContext(patch("lantern.app.Job.run", lambda job: None))
+        wait_until(lambda: window.lamp.get_width() > 0)
+        for first in (True, False):
+            window.composer.insert("Вопрос")
+            window.send()
+            job = window.jobs[window.chat["id"]]
+            lamp = window.answer.lamp
+            self.assertEqual(lamp.has_css_class("lamp-flying"), first)
+            self.assertFalse(lamp.has_css_class("reasoning"))
+            job.events.put({"message": {"thinking": "План"}})
+            wait_until(lambda: not window.motion.active and lamp.has_css_class("reasoning"))
+            self.assertFalse(lamp.has_css_class("lamp-flying"))
+            if first:
+                job.events.put({"message": {"content": "Ответ"}})
+                wait_until(lambda: not lamp.has_css_class("reasoning"))
+                self.assertTrue(window.busy)
+                job.events.put(None)
+                wait_until(lambda: not window.busy)
+            else:
+                window.stop()
+            self.assertFalse(window.answer.lamp.has_css_class("reasoning"))
+
+        for local, system in ((True, False), (False, True)):
+            window.store.preferences(send_animations=local)
+            settings.gtk_enable_animations = system
+            window.composer.insert("Без подсветки")
+            window.send()
+            window.jobs[window.chat["id"]].events.put({"message": {"thinking": "План"}})
+            wait_until(lambda: window.answer.disclosure.get_visible())
+            self.assertFalse(window.answer.lamp.has_css_class("reasoning"))
+            window.stop()
+
+    @requires_display
+    def test_send_motion_switch_chat_and_reduced_motion(self):
+        window, _, wait_until = self.open_window()
+        settings = window.get_settings().props
+        self.addCleanup(setattr, settings, "gtk_enable_animations", settings.gtk_enable_animations)
+        settings.gtk_enable_animations = True
+        window.composer.set_draft("", [{"name": "note.txt", "text": "Test"}])
+        window.send()
+        self.assertTrue(window.motion.active)
+        ident = window.chat["id"]
+        window.new_chat()
+        self.assertFalse(window.motion.active)
+        self.assertIsNone(window.motion.slot)
+        self.assertEqual(window.composer.placeholder.get_opacity(), 1)
+        wait_until(lambda: not window.jobs)
+        window.open_chat(ident)
+        self.assertFalse(window.motion.active)
+        window.retry()
+        self.assertFalse(window.motion.active)
+        wait_until(lambda: not window.busy)
+
+        settings.gtk_enable_animations = False
+        window.new_chat()
+        window.composer.insert("Без анимации")
+        window.send()
+        self.assertFalse(window.motion.active)
+        self.assertEqual(window.answer.get_opacity(), 1)
+        wait_until(lambda: not window.busy)
+        self.assertEqual(window.chat["messages"][0]["content"], "Без анимации")
+
+    @requires_display
+    def test_send_animation_preference(self):
+        from lantern import dialogs
+        from lantern.ui import Adw, Gtk
+
+        window, directory, wait_until = self.open_window()
+        settings = window.get_settings().props
+        self.addCleanup(setattr, settings, "gtk_enable_animations", settings.gtk_enable_animations)
+        settings.gtk_enable_animations = True
+
+        def toggle(apply):
+            dialogs.preferences(window)
+            dialog = window.get_visible_dialog()
+            switch = next(w for w in widgets(dialog) if isinstance(w, Adw.SwitchRow)
+                          and w.get_title() == "Анимация отправки сообщений")
+            self.assertEqual(switch.get_active(), window.store.settings["send_animations"])
+            switch.set_active(not switch.get_active())
+            if apply:
+                save = next(w for w in widgets(dialog) if isinstance(w, Gtk.Button) and w.get_label() == "Применить")
+                save.emit("clicked")
+            else:
+                dialog.close()
+            wait_until(lambda: not window.get_visible_dialog())
+
+        toggle(apply=False)
+        self.assertTrue(window.store.settings["send_animations"])
+        toggle(apply=True)
+        store = Store(directory.name)
+        self.addCleanup(store.db.close)
+        self.assertFalse(store.settings["send_animations"])
+        for text in ("Первое сообщение", "Следующее сообщение\n" * 42):
+            window.composer.insert(text)
+            window.send()
+            self.assertFalse(window.motion.active)
+            self.assertEqual(window.answer.get_opacity(), 1)
+            wait_until(lambda: not window.busy)
+        adj = window.adjustment
+        wait_until(lambda: adj.get_value() > 0 and adj.get_value() == adj.get_upper() - adj.get_page_size())
+        toggle(apply=True)
+        window.composer.insert("Снова с анимацией")
+        window.send()
+        self.assertTrue(window.motion.active)
+        wait_until(lambda: not window.busy and not window.motion.active)
+
+    @requires_display
     def test_ui_scale(self):
         from lantern import dialogs
         from lantern.ui import Adw, Gtk
@@ -558,7 +726,8 @@ class TestTransport(unittest.TestCase):
         def display_settings(show, expanded):
             dialogs.preferences(window)
             dialog = window.get_visible_dialog()
-            switch = next(w for w in widgets(dialog) if isinstance(w, Adw.SwitchRow))
+            switch = next(w for w in widgets(dialog) if isinstance(w, Adw.SwitchRow)
+                          and w.get_title() == "Показывать рассуждения")
             combo = next(w for w in widgets(dialog) if isinstance(w, Adw.ComboRow)
                          and w.get_title() == "Состояние по умолчанию")
             switch.set_active(show)
@@ -724,6 +893,7 @@ class TestTransport(unittest.TestCase):
         job = window.jobs[ident]
         wait_until(lambda: job.pending)
         self.assertEqual(job.pending.args["question"], "Which format?")
+        self.assertFalse(window.answer.lamp.has_css_class("reasoning"))
         self.assertEqual(window.composer.context_label.get_text(), "Контекст: 110 ток.")
         self.assertIn("first thought", labels(window.answer.flow))
         self.assertIs(self.httpd.body["think"], True)

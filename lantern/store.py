@@ -30,7 +30,8 @@ class Store:
         self.settings = dict(server=DEFAULT_SERVER, models={}, temperature=0.7,
                              thinking_modes={}, show_thinking=True, expand_thinking=True,
                              system="", context=0, theme=0, accent="purple", language=DEFAULT_LANGUAGE,
-                             ui_scale=DEFAULT_UI_SCALE, default_shell="Bash", terminal_width=None)
+                             ui_scale=DEFAULT_UI_SCALE, send_animations=True,
+                             default_shell="Bash", terminal_width=None)
         for row in self.db.execute("SELECT * FROM settings"):
             self.settings[row["key"]] = json.loads(row["value"])
         if self.settings["language"] not in LANGUAGES:

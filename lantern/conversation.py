@@ -1,10 +1,9 @@
-import base64
-from pathlib import Path
+import threading
 
 from .i18n import tr
-from . import agent, dialogs, ollama, timeline
+from . import agent, attachments, dialogs, ollama, timeline
 from .markdown import Markdown, parse_reasoning
-from .ui import (ART, CENTER, END, START, Adw, Gdk, GLib, Gtk, Pango, button, clear, column,
+from .ui import (ART, CENTER, END, START, Adw, Gdk, Gio, GLib, Gtk, Pango, button, clear, column,
                  copy_button, icon, label, row, scroll, truncated)
 
 
@@ -77,7 +76,7 @@ class Composer(Gtk.Box):
         overlay.add_overlay(self.placeholder)
         self.append(overlay)
         tools = row(6)
-        self.attach = button("mail-attachment", tr("Прикрепить изображение или текстовый файл"),
+        self.attach = button("mail-attachment", tr("Прикрепить файлы"),
                              self.pick_file, "flat", "circular")
         tools.append(self.attach)
         chip = row(6, halign=CENTER)
@@ -125,6 +124,30 @@ class Composer(Gtk.Box):
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self.key_pressed)
         self.text.add_controller(keys)
+        self.pending_files = 0
+
+    def enable_drop(self, area):
+        self.drop_hint = label(tr("Отпустите, чтобы прикрепить файлы"), "drop-hint",
+                               halign=CENTER, valign=CENTER, visible=False, can_target=False,
+                               wrap=True, margin_start=16, margin_end=16)
+        area.add_overlay(self.drop_hint)
+        self.drop_target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+        self.drop_target.set_gtypes([Gdk.FileList, Gio.File, Gdk.Texture])
+        self.drop_target.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        self.drop_target.connect("enter", self.drag_enter)
+        self.drop_target.connect("leave", lambda _: self.drop_hint.set_visible(False))
+        self.drop_target.connect("drop", self.drop)
+        area.add_controller(self.drop_target)
+
+    def drag_enter(self, *_):
+        self.drop_hint.set_visible(True)
+        return Gdk.DragAction.COPY
+
+    def drop(self, target, value, x, y):
+        self.drop_hint.set_visible(False)
+        files = value.get_files() if isinstance(value, Gdk.FileList) else [value]
+        self.add_files(files)
+        return True
 
     def key_pressed(self, _, key, code, mods):
         if key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not mods & Gdk.ModifierType.SHIFT_MASK:
@@ -141,11 +164,12 @@ class Composer(Gtk.Box):
     def update(self, buffer=None):
         busy = self.window.busy
         self.placeholder.set_visible(self.buffer.get_char_count() == 0)
-        self.submit.set_sensitive(busy or (not self.window.pending_workspace and self.window.model in self.window.models
+        self.submit.set_sensitive(busy or (not self.pending_files and not self.window.pending_workspace
+                                  and self.window.model in self.window.models
                                   and bool(self.value().strip() or self.files)))
         self.submit.set_tooltip_text(tr("Остановить") if busy else tr("Отправить (Enter)"))
         self.submit.set_icon_name("media-playback-stop-symbolic" if busy else "go-up-symbolic")
-        self.attach.set_sensitive(len(self.files) < 4)
+        self.attach.set_sensitive(len(self.files) + self.pending_files < attachments.MAX_FILES)
         info = self.window.models.get(self.window.model, {})
         supported = ollama.supports_tools(info)
         thinking = self.window.thinking_mode
@@ -215,6 +239,7 @@ class Composer(Gtk.Box):
         self.text.grab_focus()
 
     def set_draft(self, text="", files=None):
+        self.pending_files = 0
         self.files = list(files or [])
         self.buffer.set_text(text)
         self.show_files()
@@ -225,7 +250,7 @@ class Composer(Gtk.Box):
         for file in self.files:
             item = row(6)
             item.append(icon("insert-image" if "image" in file else "document-open"))
-            item.append(truncated(file["name"], "caption"))
+            item.append(file_label(file))
             item.append(button("window-close", tr("Убрать"), lambda f=file: self.remove_file(f),
                                "flat", "compact"))
             self.attachments.append(item)
@@ -236,40 +261,61 @@ class Composer(Gtk.Box):
         self.show_files()
 
     def pick_file(self):
-        dlg = Gtk.FileDialog(title=tr("Прикрепить файл"))
-        dlg.open(self.window, None, self.file_ready)
+        dlg = Gtk.FileDialog(title=tr("Прикрепить файлы"))
+        dlg.open_multiple(self.window, None, self.file_ready, self.files)
 
-    def file_ready(self, dlg, result):
+    def file_ready(self, dlg, result, draft):
         try:
-            file = dlg.open_finish(result)
+            files = dlg.open_multiple_finish(result)
         except GLib.Error:
             return
-        if not file.get_path():
-            self.window.toast(tr("Выберите локальный файл"))
+        if draft is self.files:
+            self.add_files(list(files))
+
+    def add_files(self, files):
+        draft = self.files
+        available = attachments.MAX_FILES - len(draft) - self.pending_files
+        if len(files) > available:
+            self.window.toast(tr("К сообщению можно прикрепить до четырёх файлов"))
+            files = files[:available]
+        if not files:
             return
-        path = Path(file.get_path())
-        try:
-            with path.open("rb") as stream:
-                data = stream.read(8 * 1024 * 1024 + 1)
-            item = {"name": path.name}
-            if data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")) or data[8:12] == b"WEBP":
-                if len(data) > 8 * 1024 * 1024:
-                    raise ValueError(tr("Размер изображения ограничен 8 МБ"))
-                item["image"] = base64.b64encode(data).decode("ascii")
-            else:
-                if len(data) > 256 * 1024:
-                    raise ValueError(tr("Размер текстового файла ограничен 256 КБ"))
-                if b"\x00" in data:
-                    raise ValueError(tr("Поддерживаются текстовые файлы, PNG, JPEG и WebP"))
-                item["text"] = data.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            self.window.toast(tr("Нужен текст в UTF-8 или изображение PNG, JPEG, WebP"))
-            return
-        except (ValueError, OSError) as exc:
-            self.window.toast(str(exc))
-            return
-        self.files.append(item)
-        self.show_files()
+        self.pending_files += len(files)
+        self.update()
+        self.text.grab_focus()
+
+        def ready(items, errors):
+            # Never attach to a different chat, a sent message or an edited draft.
+            if self.window.closing or self.window.composer is not self or draft is not self.files:
+                return
+            self.pending_files -= len(files)
+            draft.extend(items)
+            self.show_files()
+            for error in errors:
+                self.window.toast(error)
+
+        def load():
+            items, errors = [], []
+            for file in files:
+                try:
+                    if isinstance(file, Gdk.Texture):
+                        items.append(attachments.image_item(tr("Изображение.png"), file))
+                    else:
+                        items.append(attachments.read_file(file))
+                except (ValueError, OSError, GLib.Error) as exc:
+                    errors.append(str(exc))
+            GLib.idle_add(ready, items, errors)
+
+        threading.Thread(target=load, daemon=True).start()
+
+
+def file_label(file):
+    name = file["name"]
+    if "binary" in file:
+        name = "Base64 · " + name
+    widget = truncated(name, "caption")
+    widget.set_tooltip_text(name)
+    return widget
 
 
 def question(message, edit):
@@ -283,7 +329,7 @@ def question(message, edit):
     for file in message.get("files", []):
         item = row(6)
         item.append(icon("insert-image" if "image" in file else "mail-attachment"))
-        item.append(truncated(file["name"], "caption"))
+        item.append(file_label(file))
         box.append(item)
     if message["content"]:
         box.append(label(message["content"], "question-text", wrap=True,

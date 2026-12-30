@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import tempfile
@@ -212,6 +213,73 @@ class TestTransport(unittest.TestCase):
         self.addCleanup(close)
         wait_until(lambda: not window.loading)
         return window, directory, wait_until
+
+    @requires_display
+    def test_drop_attachments(self):
+        from lantern.ui import Gdk, Gio
+
+        window, directory, wait_until = self.open_window()
+        composer = window.composer
+        files = []
+        # A tiny, self-contained PNG fixture, also available inside Flatpak.
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        for name, data in [("пример.py", "текст".encode()), ("data.bin", b"\x00\xff"), ("sample.png", png)]:
+            path = Path(directory.name, name)
+            path.write_bytes(data)
+            files.append(Gio.File.new_for_path(str(path)))
+        composer.insert("Запрос")
+        target = composer.drop_target
+        target.emit("enter", 10., 20.)
+        self.assertTrue(composer.drop_hint.get_visible())
+        self.assertTrue(target.emit("drop", Gdk.FileList.new_from_array(files), 10., 20.))
+        self.assertFalse(composer.drop_hint.get_visible())
+        self.assertFalse(composer.submit.get_sensitive())
+        window.send()
+        self.assertFalse(window.busy)
+        wait_until(lambda: not composer.pending_files)
+        self.assertEqual([f["name"] for f in composer.files], ["пример.py", "data.bin", "sample.png"])
+        self.assertEqual(composer.value(), "Запрос")
+        self.assertTrue(composer.submit.get_sensitive())
+        with patch.object(window, "toast") as toast:
+            target.emit("drop", Gdk.FileList.new_from_array(files), 0., 0.)
+            wait_until(lambda: not composer.pending_files)
+            self.assertEqual(len(composer.files), 4)
+            self.assertFalse(composer.attach.get_sensitive())
+            toast.assert_called_once()
+        composer.remove_file(composer.files[-1])
+        window.send()
+        wait_until(lambda: not window.busy)
+        message = self.httpd.body["messages"][-1]
+        self.assertIn("--- пример.py ---\nтекст", message["content"])
+        self.assertIn("--- data.bin (Base64) ---\nAP8=", message["content"])
+        self.assertEqual(base64.b64decode(message["images"][0]), png)
+        self.assertNotIn(directory.name, str(message))
+        window.edit()
+        self.assertEqual(len(composer.files), 3)
+
+    @requires_display
+    def test_invalid_and_stale_drop(self):
+        from lantern import attachments
+        from lantern.ui import Gio
+
+        window, directory, wait_until = self.open_window()
+        composer = window.composer
+        path = Path(directory.name, "too-big.bin")
+        path.write_bytes(b"\x00" * (attachments.MAX_FILE + 1))
+        with patch.object(window, "toast") as toast:
+            composer.add_files([Gio.File.new_for_path(directory.name), Gio.File.new_for_path(str(path)),
+                                Gio.File.new_for_uri("https://example.org/photo.png")])
+            wait_until(lambda: not composer.pending_files)
+            self.assertEqual(toast.call_count, 3)
+            self.assertFalse(composer.files)
+        path.write_text("test")
+        composer.drop_target.emit("drop", Gio.File.new_for_path(str(path)), 0., 0.)
+        self.assertTrue(composer.pending_files)
+        window.new_chat()
+        self.assertFalse(composer.pending_files)
+        composer.add_files([Gio.File.new_for_path(str(path))])
+        wait_until(lambda: not composer.pending_files)
+        self.assertEqual(len(composer.files), 1)
 
     @requires_display
     def test_send_motion_and_scroll(self):

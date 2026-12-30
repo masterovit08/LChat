@@ -148,6 +148,8 @@ def payload(model, messages, settings, *, think=None):
         for file in msg.get("files", []):
             if "image" in file:
                 row.setdefault("images", []).append(file["image"])
+            elif "binary" in file:
+                row["content"] += f'\n\n--- {file["name"]} (Base64) ---\n{file["binary"]}'
             else:
                 row["content"] += f'\n\n--- {file["name"]} ---\n{file["text"]}'
         if row["content"] or row.get("images"):

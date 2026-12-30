@@ -89,6 +89,14 @@ button.swatch:checked { box-shadow: inset 0 0 0 2px rgba(0,0,0,.2); }
   box-shadow: 0 3px 12px rgba(18,15,51,.065);
 }
 .composer:focus-within { border-color: color-mix(in srgb, var(--accent-bg-color) 60%, transparent); }
+.drop-hint {
+  border-radius: 22px;
+  padding: 12px 20px;
+  color: var(--accent-fg-color);
+  background: var(--accent-bg-color);
+  font-weight: bold;
+  box-shadow: 0 3px 14px rgba(0,0,0,.18);
+}
 .composer scrollbar.vertical slider { min-height: 20px; }
 .context-label { opacity: .8; }
 .context-meter trough { min-width: 40px; }

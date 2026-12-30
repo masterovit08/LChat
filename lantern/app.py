@@ -310,6 +310,7 @@ class Window(Adw.ApplicationWindow):
         bottom.append(self.composer)
         box.append(chat_column(bottom))
         self.motion = SendOverlay(box, self)
+        self.composer.enable_drop(self.motion)
         view.set_content(self.motion)
         content = Adw.BreakpointBin(child=view, width_request=320, height_request=400)
         for condition, minimum, maximum in (("max-height: 560px", 32, 120),
@@ -799,7 +800,8 @@ class Window(Adw.ApplicationWindow):
     def send(self):
         text = self.composer.value().strip()
         files = self.composer.files
-        if self.busy or self.pending_workspace or self.model not in self.models or not (text or files):
+        if (self.busy or self.pending_workspace or self.composer.pending_files
+                or self.model not in self.models or not (text or files)):
             return
         if self.store.settings["send_animations"]:
             self.motion.begin(self.composer, self.lamp if not self.chat["messages"] else None)

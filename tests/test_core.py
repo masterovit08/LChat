@@ -216,7 +216,7 @@ class TestTransport(unittest.TestCase):
 
     @requires_display
     def test_drop_attachments(self):
-        from lantern.ui import Gdk, Gio
+        from lantern.ui import Gdk, Gio, Gtk
 
         window, directory, wait_until = self.open_window()
         composer = window.composer
@@ -240,6 +240,7 @@ class TestTransport(unittest.TestCase):
         self.assertEqual([f["name"] for f in composer.files], ["пример.py", "data.bin", "sample.png"])
         self.assertEqual(composer.value(), "Запрос")
         self.assertTrue(composer.submit.get_sensitive())
+        self.assertEqual(len([w for w in widgets(composer.attachments) if isinstance(w, Gtk.Picture)]), 1)
         with patch.object(window, "toast") as toast:
             target.emit("drop", Gdk.FileList.new_from_array(files), 0., 0.)
             wait_until(lambda: not composer.pending_files)
@@ -258,9 +259,45 @@ class TestTransport(unittest.TestCase):
         self.assertEqual(len(composer.files), 3)
 
     @requires_display
+    def test_paste_image_and_text(self):
+        from lantern.ui import Gdk, GLib, GObject, Gtk
+
+        window, _, wait_until = self.open_window()
+        composer = window.composer
+        text = composer.text
+        clipboard = text.get_clipboard()
+        self.addCleanup(clipboard.set_content, None)
+        clipboard.set("Описание")
+        text.emit("paste-clipboard")
+        wait_until(lambda: composer.value() == "Описание")
+        self.assertFalse(composer.files)
+        texture = Gdk.MemoryTexture.new(2, 1, Gdk.MemoryFormat.R8G8B8A8,
+                                        GLib.Bytes.new(b"\xff\x80\x00\xff" * 2), 8)
+        clipboard.set(GObject.Value(Gdk.Texture, texture))
+        text.emit("paste-clipboard")
+        self.assertFalse(composer.submit.get_sensitive())
+        wait_until(lambda: not composer.pending_files)
+        self.assertEqual(composer.value(), "Описание")
+        self.assertEqual(len(composer.files), 1)
+        image = composer.files[0]["image"]
+        self.assertTrue(base64.b64decode(image).startswith(b"\x89PNG"))
+        picture, = [w for w in widgets(composer.attachments) if isinstance(w, Gtk.Picture)]
+        self.assertIsInstance(picture.get_paintable(), Gdk.Texture)
+        window.send()
+        wait_until(lambda: not window.busy)
+        self.assertEqual(self.httpd.body["messages"][-1], {"role": "user", "content": "Описание", "images": [image]})
+        self.assertEqual(len([w for w in widgets(window.turn) if isinstance(w, Gtk.Picture)]), 1)
+        text.emit("paste-clipboard")
+        window.new_chat()
+        clipboard.set("Новый чат")
+        text.emit("paste-clipboard")
+        wait_until(lambda: composer.value() == "Новый чат")
+        self.assertFalse(composer.files)
+
+    @requires_display
     def test_invalid_and_stale_drop(self):
         from lantern import attachments
-        from lantern.ui import Gio
+        from lantern.ui import Gio, Gtk
 
         window, directory, wait_until = self.open_window()
         composer = window.composer
@@ -272,6 +309,8 @@ class TestTransport(unittest.TestCase):
             wait_until(lambda: not composer.pending_files)
             self.assertEqual(toast.call_count, 3)
             self.assertFalse(composer.files)
+        self.assertIsNone(attachments.preview("не изображение"))
+        self.assertIsNone(attachments.preview("AAAA"))
         path.write_text("test")
         composer.drop_target.emit("drop", Gio.File.new_for_path(str(path)), 0., 0.)
         self.assertTrue(composer.pending_files)
@@ -280,6 +319,27 @@ class TestTransport(unittest.TestCase):
         composer.add_files([Gio.File.new_for_path(str(path))])
         wait_until(lambda: not composer.pending_files)
         self.assertEqual(len(composer.files), 1)
+        self.assertFalse(any(isinstance(w, Gtk.Picture) for w in widgets(composer.attachments)))
+
+    @requires_display
+    def test_photo_formats_and_preview(self):
+        from lantern import attachments
+        from lantern.ui import Gio
+        from gi.repository import GdkPixbuf
+
+        pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 12, 8)
+        pixbuf.fill(0xFF7700FF)
+        with tempfile.TemporaryDirectory() as directory:
+            for fmt, name, signature in (("jpeg", "photo.jpg", b"\xff\xd8"), ("bmp", "photo.bmp", b"\x89PNG")):
+                ok, data = pixbuf.save_to_bufferv(fmt, [], [])
+                self.assertTrue(ok)
+                path = Path(directory, name)
+                path.write_bytes(data)
+                item = attachments.read_file(Gio.File.new_for_path(str(path)))
+                self.assertEqual(item["name"], name)
+                self.assertTrue(base64.b64decode(item["image"]).startswith(signature))
+                texture = attachments.preview(item["image"])
+                self.assertEqual(max(texture.get_width(), texture.get_height()), 96)
 
     @requires_display
     def test_send_motion_and_scroll(self):

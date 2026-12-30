@@ -120,6 +120,7 @@ class Composer(Gtk.Box):
         self.context_row.append(self.context_bar)
         self.append(self.context_row)
         self.buffer.connect("changed", self.update)
+        self.text.connect("paste-clipboard", self.paste_clipboard)
         keys = Gtk.EventControllerKey()
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self.key_pressed)
@@ -148,6 +149,35 @@ class Composer(Gtk.Box):
         files = value.get_files() if isinstance(value, Gdk.FileList) else [value]
         self.add_files(files)
         return True
+
+    def paste_clipboard(self, text):
+        clipboard = text.get_clipboard()
+        formats = clipboard.get_formats()
+        gtypes = formats.get_gtypes() or []
+        if not (any(t.is_a(Gdk.Texture.__gtype__) for t in gtypes)
+                or formats.contain_mime_type("image/png")):
+            return  # Keep native text paste, including selection replacement.
+        text.stop_emission_by_name("paste-clipboard")
+        if len(self.files) + self.pending_files >= attachments.MAX_FILES:
+            self.window.toast(tr("К сообщению можно прикрепить до четырёх файлов"))
+            return
+        self.pending_files += 1
+        self.update()
+        clipboard.read_texture_async(None, self.image_ready, self.files)
+
+    def image_ready(self, clipboard, result, draft):
+        try:
+            texture = clipboard.read_texture_finish(result)
+        except GLib.Error:
+            texture = None
+        if self.window.closing or self.window.composer is not self or draft is not self.files:
+            return
+        self.pending_files -= 1
+        if texture:
+            self.add_files([texture])
+        else:
+            self.update()
+            self.window.toast(tr("Не удалось вставить изображение из буфера обмена"))
 
     def key_pressed(self, _, key, code, mods):
         if key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not mods & Gdk.ModifierType.SHIFT_MASK:
@@ -249,7 +279,7 @@ class Composer(Gtk.Box):
         self.attachments.set_visible(bool(self.files))
         for file in self.files:
             item = row(6)
-            item.append(icon("insert-image" if "image" in file else "document-open"))
+            item.append(file_lead(file, "document-open"))
             item.append(file_label(file))
             item.append(button("window-close", tr("Убрать"), lambda f=file: self.remove_file(f),
                                "flat", "compact"))
@@ -274,7 +304,7 @@ class Composer(Gtk.Box):
 
     def add_files(self, files):
         draft = self.files
-        available = attachments.MAX_FILES - len(draft) - self.pending_files
+        available = max(0, attachments.MAX_FILES - len(draft) - self.pending_files)
         if len(files) > available:
             self.window.toast(tr("К сообщению можно прикрепить до четырёх файлов"))
             files = files[:available]
@@ -318,6 +348,19 @@ def file_label(file):
     return widget
 
 
+def file_lead(file, file_icon="document-open"):
+    if "image" in file:
+        texture = attachments.preview(file["image"])
+        if texture:
+            picture = Gtk.Picture.new_for_paintable(texture)
+            picture.set_size_request(40, 40)
+            picture.set_content_fit(Gtk.ContentFit.CONTAIN)
+            picture.set_valign(CENTER)
+            picture.add_css_class("attachment-thumb")
+            return picture
+    return icon("insert-image" if "image" in file else file_icon)
+
+
 def question(message, edit):
     box = column(6, halign=END, css_classes=["question"], margin_start=36)
     if message.get("workspace_name"):
@@ -328,7 +371,7 @@ def question(message, edit):
         box.append(folder)
     for file in message.get("files", []):
         item = row(6)
-        item.append(icon("insert-image" if "image" in file else "mail-attachment"))
+        item.append(file_lead(file, "mail-attachment"))
         item.append(file_label(file))
         box.append(item)
     if message["content"]:

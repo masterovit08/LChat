@@ -156,6 +156,10 @@ button.swatch:checked { box-shadow: inset 0 0 0 2px rgba(0,0,0,.2); }
 .input, .placeholder, .question-text { font-size: 1.055em; }
 .input { margin: 0 4px; }
 .placeholder { color: var(--muted); margin-left: 4px; }
+.attachment-thumb {
+  border-radius: 7px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
 .send { min-width: 38px; min-height: 38px; padding: 0; }
 .jump {
   background: var(--view-bg-color);

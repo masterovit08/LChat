@@ -1,13 +1,17 @@
 """Prepare user-selected attachments off the GTK thread."""
 
 import base64
+import hashlib
+import threading
+from collections import OrderedDict
 from pathlib import Path
 
 import gi
 
 gi.require_version("Gly", "2")
 gi.require_version("GlyGtk4", "2")
-from gi.repository import Gio, GLib, Gly, GlyGtk4
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gly, GlyGtk4
 
 from .i18n import tr
 
@@ -15,10 +19,52 @@ from .i18n import tr
 MAX_FILES = 4
 MAX_IMAGE = 8 * 1024 * 1024
 MAX_FILE = 256 * 1024
+PREVIEW_SIZE = 96
+PREVIEW_CACHE = OrderedDict()
+PREVIEW_LOCK = threading.Lock()
+PREVIEW_LIMIT = 48
 
 
 def encoded(data):
     return base64.b64encode(data).decode("ascii")
+
+
+def scaled_texture(data):
+    stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(data))
+    pixbuf = GdkPixbuf.Pixbuf.new_from_stream_at_scale(stream, PREVIEW_SIZE, PREVIEW_SIZE, True)
+    return Gdk.Texture.new_for_pixbuf(pixbuf)
+
+
+def cache_preview(text, data):
+    key = hashlib.sha256(text.encode("utf-8")).digest()
+    try:
+        texture = scaled_texture(data)
+    except (GLib.Error, ValueError):
+        return
+    with PREVIEW_LOCK:
+        PREVIEW_CACHE[key] = texture
+        PREVIEW_CACHE.move_to_end(key)
+        while len(PREVIEW_CACHE) > PREVIEW_LIMIT:
+            PREVIEW_CACHE.popitem(last=False)
+
+
+def preview(text):
+    """Small image for a draft or sent message, shared between both views."""
+    key = hashlib.sha256(text.encode("utf-8")).digest()
+    with PREVIEW_LOCK:
+        if key in PREVIEW_CACHE:
+            PREVIEW_CACHE.move_to_end(key)
+            return PREVIEW_CACHE[key]
+    try:
+        data = base64.b64decode(text, validate=True)
+        texture = scaled_texture(data)
+    except (GLib.Error, ValueError):
+        return None
+    with PREVIEW_LOCK:
+        PREVIEW_CACHE[key] = texture
+        while len(PREVIEW_CACHE) > PREVIEW_LIMIT:
+            PREVIEW_CACHE.popitem(last=False)
+    return texture
 
 
 def image_item(name, texture, original=None):
@@ -27,7 +73,9 @@ def image_item(name, texture, original=None):
     data = original if original is not None else texture.save_to_png_bytes().get_data()
     if len(data) > MAX_IMAGE:
         raise ValueError(tr("Размер изображения ограничен 8 МБ"))
-    return {"name": name, "image": encoded(data)}
+    text = encoded(data)
+    cache_preview(text, data)
+    return {"name": name, "image": text}
 
 
 def read_file(file):

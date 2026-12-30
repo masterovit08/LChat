@@ -62,7 +62,7 @@ The first build downloads dependencies. Once built, Lantern can work offline wit
 
 | Feature | What you can do |
 |---|---|
-| [Chat](docs/screenshots/markdown.png) | Attach text files, share images with a vision model, copy code and export chats as Markdown. |
+| [Chat](docs/screenshots/markdown.png) | Drop or paste files and images with previews, share images with a vision model, copy code and export chats as Markdown. |
 | [Thinking](docs/screenshots/thinking.png) | Toggle reasoning per model and see the token counts Ollama reports. |
 | [Agent actions](docs/screenshots/agent-terminal.png) | Expand an action in chat to see one detail, such as the exact command, file size or number of replacements. |
 | [Terminal](docs/screenshots/shells.png) | Press `` Ctrl+` `` to open the panel. Manual and agent tabs load your shell configuration. Right-click **+** to choose a shell for a new tab. |

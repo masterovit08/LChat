@@ -158,6 +158,7 @@ EN = {
     "Размер файла ограничен 256 КБ": "Files must be 256 KiB or smaller",
     "Изображение превышает 40 мегапикселей": "Images must be 40 megapixels or smaller",
     "Не удалось открыть изображение": "Could not open the image",
+    "Не удалось вставить изображение из буфера обмена": "Could not paste the image from the clipboard",
     "Изменить запрос": "Edit message",
     "Копировать": "Copy",
     "изображение": "image",

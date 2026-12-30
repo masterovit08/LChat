@@ -112,7 +112,8 @@ class Window(Adw.ApplicationWindow):
         self.terminals = None
         self.sessions = {}
         self.drafts = {}
-        self.follow = True
+        self.scroll_target = "bottom"
+        self.reserve_turn = False
         self.editing = False
         self.closing = False
         self.accent = None
@@ -175,7 +176,7 @@ class Window(Adw.ApplicationWindow):
             self.terminals.update_language()
         self.terminal_visibility()
         self.render()
-        if not self.follow:
+        if self.scroll_target is None:
             GLib.idle_add(self.adjustment.set_value, position)
 
     def set_accent(self, name):
@@ -286,6 +287,7 @@ class Window(Adw.ApplicationWindow):
         self.banner.connect("button-clicked", lambda _: self.show_servers())
         box.append(self.banner)
         self.messages = column(30, margin_top=18, margin_bottom=20, margin_start=20, margin_end=20)
+        self.turn = column(30)
         self.thread = chat_column(self.messages)
         self.page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.scroller = scroll(self.page, vexpand=True)
@@ -307,7 +309,7 @@ class Window(Adw.ApplicationWindow):
         bottom.append(self.edit_bar)
         bottom.append(self.composer)
         box.append(chat_column(bottom))
-        self.motion = SendOverlay(box, self.scroller)
+        self.motion = SendOverlay(box, self)
         view.set_content(self.motion)
         content = Adw.BreakpointBin(child=view, width_request=320, height_request=400)
         for condition, minimum, maximum in (("max-height: 560px", 32, 120),
@@ -700,26 +702,32 @@ class Window(Adw.ApplicationWindow):
         self.composer.set_draft(text, files)
         if self.split.get_collapsed():
             self.split.set_show_sidebar(False)
-        self.follow = True
+        self.scroll_target = "bottom"
+        self.reserve_turn = False
         self.render()
         self.composer.text.grab_focus()
-        GLib.idle_add(self.bottom)
+        GLib.idle_add(self.sync_scroll)
 
     def render(self):
+        clear(self.turn)
         clear(self.messages)
         if self.chat["messages"]:
             if self.thread.get_parent() != self.page:
                 clear(self.page)
                 self.page.append(self.thread)
             messages = self.chat["messages"]
+            parent = self.messages
             for i, msg in enumerate(messages):
                 last = i == len(messages) - 1
+                if i == len(messages) - 2:
+                    self.messages.append(self.turn)
+                    parent = self.turn
                 if msg["role"] == "user":
                     can_edit = not self.busy and i >= len(messages) - 2
                     bubble = question(msg, self.edit if can_edit else None)
                     if self.motion.draft and i == len(messages) - 2:
                         bubble = self.motion.place(bubble)
-                    self.messages.append(bubble)
+                    parent.append(bubble)
                 else:
                     self.answer = Answer(msg, self.busy and last, self.retry if last else None,
                                          show_thinking=self.store.settings["show_thinking"],
@@ -727,7 +735,8 @@ class Window(Adw.ApplicationWindow):
                                          states=self.disclosure_states.setdefault(i, {}))
                     if last and self.motion.lamp:
                         self.motion.aim_at(self.answer.lamp)
-                    self.messages.append(self.answer)
+                    parent.append(self.answer)
+            self.size_turn()
             self.motion.reveal_reply()
             if self.busy:
                 self.show_job(self.jobs[self.chat["id"]])
@@ -735,25 +744,57 @@ class Window(Adw.ApplicationWindow):
         self.menu_items()
         self.history()
 
+    def size_turn(self):
+        # Reserve one viewport for the latest exchange. The answer fills the
+        # spare space as it streams, and the next send releases it entirely.
+        height = -1
+        if self.reserve_turn:
+            margins = self.messages.get_margin_top() + self.messages.get_margin_bottom()
+            height = max(0, round(self.adjustment.get_page_size()) - margins)
+        self.turn.set_size_request(-1, height)
+
+    def prompt_position(self):
+        # Coordinates inside the message column preserve the normal top inset.
+        _, bounds = self.turn.compute_bounds(self.messages)
+        return min(bounds.get_y(), self.adjustment.get_upper() - self.adjustment.get_page_size())
+
     def size_changed(self, *_):
-        if self.follow and not self.motion.active:
-            # GtkViewport completes its allocation after the adjustment changes.
-            GLib.idle_add(self.bottom)
+        # GtkViewport completes its allocation after the adjustment changes.
+        GLib.idle_add(self.sync_scroll)
 
     def bottom(self):
+        self.scroll_target = "bottom"
+        self.sync_scroll()
+
+    def sync_scroll(self):
+        self.size_turn()
         if self.motion.active:
             return
         adj = self.adjustment
-        # A tall welcome page should start at its heading, not its last prompt.
-        adj.set_value(max(0, adj.get_upper() - adj.get_page_size()) if self.chat and self.chat["messages"] else 0)
+        bottom = adj.get_upper() - adj.get_page_size()
+        if self.scroll_target == "prompt":
+            adj.set_value(self.prompt_position())
+        elif self.scroll_target == "bottom":
+            # A tall welcome page should start at its heading, not its last prompt.
+            adj.set_value(bottom if self.chat and self.chat["messages"] else 0)
+        self.update_jump()
+
+    def update_jump(self):
+        adj = self.adjustment
+        below = adj.get_upper() - adj.get_page_size() - adj.get_value()
+        self.jump.set_visible(below >= 65 and bool(self.chat and self.chat["messages"]))
 
     def position_changed(self, adj):
+        remaining = adj.get_upper() - adj.get_page_size() - adj.get_value()
         if self.motion.active:
-            if self.motion.scrolling or adj.get_value() >= adj.get_upper() - adj.get_page_size():
+            # GTK can clamp the value when the composer shrinks. A user
+            # scrolling past the prompt to the end should still take control.
+            if self.motion.scrolling or (remaining <= 0 and adj.get_value() <= self.prompt_position()):
                 return
             self.motion.stop()
-        self.follow = adj.get_upper() - adj.get_page_size() - adj.get_value() < 65
-        self.jump.set_visible(not self.follow and bool(self.chat and self.chat["messages"]))
+        if self.scroll_target != "prompt" or abs(adj.get_value() - self.prompt_position()) > .5:
+            self.scroll_target = "bottom" if remaining < 65 else None
+        self.update_jump()
 
     def send(self):
         text = self.composer.value().strip()
@@ -769,7 +810,7 @@ class Window(Adw.ApplicationWindow):
             self.chat["title"] = " ".join((text or files[0]["name"]).split())[:80]
         self.chat["messages"].append({"role": "user", "content": text, "files": files})
         self.cancel_edit()
-        self.generate()
+        self.generate(sent=True)
 
     def edit(self):
         msg = self.chat["messages"][-2]
@@ -795,7 +836,7 @@ class Window(Adw.ApplicationWindow):
         self.chat["messages"].pop()
         self.generate()
 
-    def generate(self):
+    def generate(self, *, sent=False):
         info = self.models[self.model]
         workspace = self.workspace if ollama.supports_tools(info) else None
         if workspace and not workspace.enabled:
@@ -827,10 +868,11 @@ class Window(Adw.ApplicationWindow):
             think = self.store.thinking_mode(self.server, self.model)
         job = Job(self.chat, self.store.settings, workspace, ollama.is_cloud(info), session, think=think)
         self.jobs[self.chat["id"]] = job
-        self.follow = True
+        self.scroll_target = "prompt" if sent else "bottom"
+        self.reserve_turn = sent
         self.render()
         if not self.motion.active:
-            GLib.idle_add(self.bottom)
+            GLib.idle_add(self.sync_scroll)
         threading.Thread(target=job.run, daemon=True).start()
         GLib.timeout_add(110, self.tick, job)
 
@@ -907,7 +949,7 @@ class Window(Adw.ApplicationWindow):
         self.update_lamp()
         if job.pending:
             self.answer.wait.set_visible(False)
-            self.messages.append(approval_card(job, self.decide))
+            self.turn.append(approval_card(job, self.decide))
             self.motion.reveal_reply()
         elif job.running_tool:
             self.answer.show_tool(job.running_tool)
@@ -920,7 +962,7 @@ class Window(Adw.ApplicationWindow):
         if request.name == "ask_user":
             message["steps"][-1]["answer"] = response
         job.pending = None
-        self.messages.remove(self.messages.get_last_child())
+        self.turn.remove(self.turn.get_last_child())
         self.answer.update(message)
         self.answer.wait.set_visible(True)
         request.decide(response)

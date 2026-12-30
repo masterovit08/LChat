@@ -26,7 +26,7 @@ Lantern supports HTTP, HTTPS and reverse proxy paths. It does not support passwo
 
 ## Chat and settings
 
-- **Replies:** Watch text stream in, stop generation, or switch chats while a reply is in progress. Edit your last message or regenerate the reply to replace the previous version.
+- **Replies:** Each message you send moves to the top of the chat so you can read the reply as it appears below. Use the down arrow to jump to the end of a long reply. You can stop generation, switch chats, edit your last message or regenerate the reply.
 - **Markdown:** Read headings, lists, tasks, quotes, links and tables. Fenced code blocks with a language tag get syntax highlighting, including single-line examples. Inline code stays monochrome. Copy a code block or the entire Markdown reply. Lantern displays HTML as text and does not fetch remote images.
 - **Attachments:** Add up to four files per message. Each file can be UTF-8 text up to 256 KiB or a PNG, JPEG or WebP image up to 8 MiB. Images require a vision model.
 - **History:** Search by title or right-click a chat to rename, export or delete it without switching conversations. Markdown exports include attachment names and omit file contents.

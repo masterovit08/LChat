@@ -2,14 +2,13 @@
 
 from math import exp
 
-from .ui import Gdk, Gtk, Pango, column
-from gi.repository import Graphene, Gsk
+from .ui import Gtk, Pango, column
+from gi.repository import Graphene
 
 
 # Milliseconds from the first frame of the welcome transition.
 SCENERY_GONE = 200
-LIGHT_PEAK = 360
-LAMP_LANDED = 720
+LAMP_LANDED = 600
 
 
 def smooth(t):
@@ -21,25 +20,14 @@ def point(x, y):
     return Graphene.Point().init(x, y)
 
 
-def glow_stops():
-    stops = []
-    for offset, color in [(0, "#fffff2ff"), (.05, "#fff8cfe0"), (.12, "#ffda7982"),
-                          (.28, "#ffc35649"), (.6, "#ffb4521c"), (1, "#ffa74600")]:
-        rgba = Gdk.RGBA()
-        rgba.parse(color)
-        stop = Gsk.ColorStop()
-        stop.offset, stop.color = offset, rgba
-        stops.append(stop)
-    return stops
-
-
 class SendOverlay(Gtk.Overlay):
     """Draw the actual prompt above the scroller while it leaves the composer."""
 
-    def __init__(self, content, scroller):
+    def __init__(self, content, window):
         super().__init__(child=content, overflow=Gtk.Overflow.HIDDEN)
-        self.scroller = scroller
-        self.adj = scroller.get_vadjustment()
+        self.window = window
+        self.scroller = window.scroller
+        self.adj = window.adjustment
         self.active = False
         self.scrolling = False
         self.slot = self.intro = self.lamp = self.destination = self.draft = None
@@ -68,7 +56,6 @@ class SendOverlay(Gtk.Overlay):
             self.intro = Gtk.WidgetPaintable.new(self.scroller).get_current_image()
             self.lamp = Gtk.WidgetPaintable.new(lamp).get_current_image()
             _, self.lamp_origin = lamp.compute_point(self, point(0, 0))
-            self.stops = glow_stops()
         self.duration = LAMP_LANDED if self.intro else 420
         self.elapsed = self.velocity = 0
         self.previous = None
@@ -125,9 +112,9 @@ class SendOverlay(Gtk.Overlay):
         dt = (now - self.previous) / 1000 if self.previous is not None else 0
         self.previous = now
         self.elapsed += dt
-        # Critically damped motion follows a moving bottom without restarting
-        # the scroll when new response text arrives or the input shrinks.
-        target = self.adj.get_upper() - self.adj.get_page_size()
+        # Follow the question as the layout settles, independently of how
+        # much text the model has already streamed below it.
+        target = self.window.prompt_position()
         offset = self.adj.get_value() - target
         rate = .022
         decay = exp(-rate * dt)
@@ -142,6 +129,8 @@ class SendOverlay(Gtk.Overlay):
             if self.slot:
                 self.land()
             self.active = not settled
+            if settled:
+                self.window.sync_scroll()
             return self.active
         self.placeholder.set_opacity(smooth((self.elapsed - 65) / 110))
         self.reveal_reply()
@@ -154,7 +143,7 @@ class SendOverlay(Gtk.Overlay):
             return
         _, view = self.scroller.compute_bounds(self)
         if self.destination:
-            self.draw_light(snapshot, view)
+            self.draw_lamp(snapshot, view)
 
         # Draw once, outside the viewport clip, then hand the bubble back to
         # the normal chat layout at exactly the same position.
@@ -171,7 +160,7 @@ class SendOverlay(Gtk.Overlay):
         x0 = self.origin.x + self.text_offset.x
         y0 = self.origin.y + self.text_offset.y
         x = x0 + (anchor.x - x0) * smooth(t)
-        # Keep the prompt below the lantern at peak brightness.
+        # Give the lantern time to move clear of the rising prompt.
         rise = smooth(t ** (1.65 if self.intro else .84))
         y = y0 + (min(bottom, anchor.y) - y0) * rise
         clip = Graphene.Rect().init(0, view.get_y(), self.get_width(),
@@ -196,7 +185,7 @@ class SendOverlay(Gtk.Overlay):
         image.snapshot(snapshot, size or image.get_intrinsic_width(), size or image.get_intrinsic_height())
         snapshot.restore()
 
-    def draw_light(self, snapshot, view):
+    def draw_lamp(self, snapshot, view):
         ms = self.elapsed
         snapshot.push_clip(view)
         if ms < SCENERY_GONE:
@@ -208,7 +197,7 @@ class SendOverlay(Gtk.Overlay):
         else:
             # Follow the live allocation, including scrolling and line wrapping.
             _, dest = self.destination.compute_bounds(self)
-            flight = (ms - LIGHT_PEAK) / (LAMP_LANDED - LIGHT_PEAK)
+            flight = (ms - SCENERY_GONE) / (LAMP_LANDED - SCENERY_GONE)
             travel = smooth(flight)
             # Reach the left margin first so that even a wide prompt can
             # pass the lamp on its way up in a narrow window.
@@ -219,11 +208,4 @@ class SendOverlay(Gtk.Overlay):
             y = self.lamp_origin.y + (dest.get_y() - self.lamp_origin.y) * travel
             y -= 4 * travel * (1 - travel) * min(26, view.get_height() * .06)
             self.paint(snapshot, self.lamp, x, y, size)
-            light = point(x + size / 2, y + size * .57)
-            power = smooth((ms - SCENERY_GONE) / (LIGHT_PEAK - SCENERY_GONE))
-            brightness = power * (1 - travel)
-            radius = (100 + min(312, view.get_width() * .42) * power) * size / start
-            snapshot.push_opacity(brightness)
-            snapshot.append_radial_gradient(view, light, radius, radius, 0, 1, self.stops)
-            snapshot.pop()
         snapshot.pop()

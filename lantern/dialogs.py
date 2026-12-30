@@ -654,7 +654,7 @@ def preferences(window):
                                  temperature=round(temp.get_value(), 2), context=sizes[context.get_selected()])
         if not settings["send_animations"] and window.motion.active:
             window.motion.stop()
-            window.bottom()
+            window.sync_scroll()
         window.update_lamp()
         window.update_theme()
         dialog.close()

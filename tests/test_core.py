@@ -243,7 +243,8 @@ class TestTransport(unittest.TestCase):
         self.assertTrue(window.answer.get_can_target())
         self.assertEqual(window.composer.placeholder.get_opacity(), 1)
 
-        # A quick reply rebuilds the view and changes the scroll target mid-flight.
+        # A quick reply rebuilds the view mid-flight. Even a tall prompt
+        # should land with its first line visible, rather than at the end.
         adj = window.adjustment
         values = []
         adj.connect("value-changed", lambda a: values.append(a.get_value()))
@@ -254,9 +255,13 @@ class TestTransport(unittest.TestCase):
         wait_until(lambda: not motion.active and not window.busy)
         bottom = adj.get_upper() - adj.get_page_size()
         self.assertGreater(bottom, 0)
-        self.assertTrue(any(0 < value < bottom for value in values))
+        self.assertTrue(any(0 < value < adj.get_value() for value in values))
+        self.assertLess(adj.get_value(), bottom)
+        prompt = window.turn.get_first_child()
+        self.assertAlmostEqual(prompt.compute_bounds(window.scroller)[1].get_y(), 18, delta=1)
+        self.assertTrue(window.jump.get_visible())
+        window.jump.emit("clicked")
         self.assertAlmostEqual(adj.get_value(), bottom, delta=1)
-        self.assertTrue(window.follow)
         self.assertFalse(window.jump.get_visible())
 
         # The user's scroll takes priority over automatic following.
@@ -264,9 +269,55 @@ class TestTransport(unittest.TestCase):
         window.send()
         adj.set_value(0)
         self.assertFalse(motion.active)
-        self.assertFalse(window.follow)
+        self.assertIsNone(window.scroll_target)
         wait_until(lambda: not window.busy)
         self.assertEqual(adj.get_value(), 0)
+
+    @requires_display
+    def test_prompt_stays_at_top_as_reply_grows(self):
+        window, _, wait_until = self.open_window()
+        self.enterContext(patch("lantern.app.Job.run", lambda job: None))
+        adj = window.adjustment
+
+        def send(text):
+            window.composer.insert(text)
+            window.send()
+            return window.jobs[window.chat["id"]].events
+
+        def aligned():
+            prompt = window.turn.get_first_child()
+            return abs(prompt.compute_bounds(window.scroller)[1].get_y() - 18) < 1
+
+        events = send("Привет")
+        events.put({"message": {"content": "Привет!"}})
+        events.put(None)
+        wait_until(lambda: not window.motion.active and not window.busy)
+        events = send("Расскажи подробнее")
+        wait_until(lambda: not window.motion.active and adj.get_value() > 0 and aligned())
+        self.assertFalse(window.jump.get_visible())
+        # A short previous exchange shouldn't leave an empty page in history.
+        self.assertLess(adj.get_value(), adj.get_page_size())
+        start = adj.get_value()
+        page = adj.get_page_size()
+        window.set_default_size(1100, 960)
+        wait_until(lambda: adj.get_page_size() > page and aligned())
+        self.assertAlmostEqual(adj.get_value(), start, delta=1)
+
+        events.put({"message": {"content": "Подробный ответ.\n\n" * 60}})
+        wait_until(lambda: window.jump.get_visible())
+        self.assertTrue(aligned())
+        adj.set_value(start / 2)
+        events.put({"message": {"content": "Продолжение.\n\n" * 20}})
+        events.put(None)
+        wait_until(lambda: not window.busy)
+        self.assertAlmostEqual(adj.get_value(), start / 2, delta=1)
+
+        events = send("Ещё один вопрос")
+        events.put({"message": {"content": "Готово"}})
+        events.put(None)
+        wait_until(lambda: not window.motion.active and not window.busy and aligned())
+        self.assertAlmostEqual(adj.get_value(), adj.get_upper() - adj.get_page_size(), delta=1)
+        self.assertFalse(window.jump.get_visible())
 
     @requires_display
     def test_reasoning_lamp(self):
@@ -374,7 +425,9 @@ class TestTransport(unittest.TestCase):
             self.assertEqual(window.answer.get_opacity(), 1)
             wait_until(lambda: not window.busy)
         adj = window.adjustment
-        wait_until(lambda: adj.get_value() > 0 and adj.get_value() == adj.get_upper() - adj.get_page_size())
+        wait_until(lambda: adj.get_value() > 0 and
+                   abs(window.turn.compute_bounds(window.scroller)[1].get_y() - 18) < 1)
+        self.assertLess(adj.get_value(), adj.get_upper() - adj.get_page_size())
         toggle(apply=True)
         window.composer.insert("Снова с анимацией")
         window.send()
@@ -899,12 +952,12 @@ class TestTransport(unittest.TestCase):
         self.assertIs(self.httpd.body["think"], True)
         self.assertIn("I will check.", labels(window.answer.flow))
         self.assertIn("Found notes.", labels(window.answer.flow))
-        card = window.messages.get_last_child()
+        card = window.turn.get_last_child()
         entry = next(w for w in widgets(card) if isinstance(w, Gtk.Entry))
         entry.set_text("Custom format")
         window.new_chat()
         window.open_chat(ident)
-        card = window.messages.get_last_child()
+        card = window.turn.get_last_child()
         entry = next(w for w in widgets(card) if isinstance(w, Gtk.Entry))
         self.assertEqual(entry.get_text(), "Custom format")
         first = window.answer.disclosure
@@ -920,7 +973,7 @@ class TestTransport(unittest.TestCase):
         self.assertTrue(window.answer.disclosure.get_expanded())
         self.assertEqual(job.pending.args["question"], "Which language?")
         self.assertIn("Custom format", labels(window.answer.flow))
-        card = window.messages.get_last_child()
+        card = window.turn.get_last_child()
         option = next(w for w in widgets(card) if isinstance(w, Gtk.Button) and "English" in labels(w))
         option.emit("clicked")
         wait_until(lambda: not window.busy)
@@ -1070,7 +1123,7 @@ class TestTransport(unittest.TestCase):
         self.assertIsNotNone(job.pending)
         window.open_chat(ident)
         self.httpd.reply = b'{"message":{"content":"Done"},"done":true}\n'
-        window.messages.get_last_child().get_last_child().get_last_child().emit("clicked")
+        window.turn.get_last_child().get_last_child().get_last_child().emit("clicked")
         wait_until(lambda: not window.busy)
         self.assertEqual((Path(directory.name) / "result.txt").read_text(), "approved")
         self.assertEqual(self.httpd.body["messages"][-1]["role"], "tool")
@@ -1145,7 +1198,7 @@ class TestTransport(unittest.TestCase):
         window.terminals.view.set_selected_page(agent_terminal.page)
         window.terminals.view.set_selected_page(terminal.page)
         self.httpd.reply = b'{"message":{"content":"OK"},"done":true}\n'
-        window.messages.get_last_child().get_last_child().get_last_child().emit("clicked")
+        window.turn.get_last_child().get_last_child().get_last_child().emit("clicked")
         wait_until(lambda: not window.busy)
         result = json.loads(self.httpd.body["messages"][-1]["content"])
         self.assertEqual(result, {"output": "approved", "exit_code": 0, "running": False, "tab_id": tab_id})
@@ -1242,7 +1295,7 @@ class TestTransport(unittest.TestCase):
         wait_until(lambda: job.pending)
         self.assertEqual((Path(directory.name) / "result.txt").read_text(), "approved")
         self.httpd.reply = b'{"message":{"content":"Done"},"done":true}\n'
-        window.messages.get_last_child().get_last_child().get_last_child().emit("clicked")
+        window.turn.get_last_child().get_last_child().get_last_child().emit("clicked")
         wait_until(lambda: not window.busy)
         self.assertEqual((Path(directory.name) / "result.txt").read_text(), "improve")
         self.assertEqual(json.loads(self.httpd.body["messages"][-1]["content"])["replacements"], 2)
